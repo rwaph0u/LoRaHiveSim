@@ -18,6 +18,7 @@ import math
 import mimetypes
 import os
 import re
+import signal
 import sys
 import threading
 import time
@@ -881,6 +882,10 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 
 
 def main():
+    def _handle_sigterm(_signum, _frame):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
     mimetypes.add_type("application/javascript", ".js")
     mimetypes.add_type("image/webp", ".webp")
     port = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("PORT", "8080"))
@@ -888,7 +893,7 @@ def main():
     print(f"LoRaHiveSim v{APP_VERSION} server listening on http://0.0.0.0:{port}", flush=True)
     try:
         server.serve_forever()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, SystemExit):
         pass
     finally:
         server.server_close()

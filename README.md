@@ -17,14 +17,29 @@ LoRaHiveSim simulates **868 MHz LoRa propagation** between **mesh hives (relayin
 
 ## 🗂️ Files & Installation
 
-No build step required — run the included local HTTP server (recommended: includes a same-origin tile/DEM proxy & cache) or serve with any static HTTP server:
+No build step required — run the included local HTTP server (recommended: includes a same-origin tile/DEM proxy & cache), use Docker, or serve with any static HTTP server:
 
 ```bash
 python3 server.py 8080
 ```
 
+Or run with **Docker** / **Docker Compose** (includes Python 3.12 + Pillow for server-side DEM decoding):
+
+```bash
+docker build -t lorahivesim .
+docker run -d --name lorahivesim -p 8080:8080 lorahivesim
+```
+
+```bash
+docker compose up -d --build
+```
+
 ```
 server.py
+requirements.txt
+Dockerfile
+docker-compose.yml
+.dockerignore
 index.html
 styles.css
 i18n.js

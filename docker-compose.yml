@@ -1,0 +1,9 @@
+services:
+  lorahivesim:
+    build: .
+    image: lorahivesim:latest
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      - PORT=8080
