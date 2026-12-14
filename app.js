@@ -1,4 +1,4 @@
-const APP_VERSION = window.APP_VERSION || "1.6.4";
+const APP_VERSION = window.APP_VERSION || "1.6.5";
 
 const P = window.LoRaPhysics;
 const {
@@ -361,7 +361,11 @@ function nextRelayId() {
 }
 
 const camera = { x: 0, y: 0, scale: 1 };
-const minScale = 0.01, maxScale = 3;
+const minScale = 0.01;
+const MIN_GROUND_MPP = 0.05; // allow zooming in to 5 cm/px (~50m across 1000px viewport, past z=19)
+function getMaxScale() {
+  return clamp(metersPerPixel / MIN_GROUND_MPP, 20, 1000);
+}
 let viewWidth = 1000, viewHeight = 640, viewDpr = 1;
 let hasInitializedViewport = false;
 
@@ -979,20 +983,32 @@ if (cancelPlaceBtn) cancelPlaceBtn.addEventListener('click', () => setPlaceMode(
 if (quickFocusBtn) quickFocusBtn.addEventListener('click', () => focusServer('fit', 600));
 if (quickMeasureBtn) quickMeasureBtn.addEventListener('click', () => setMeasureMode(!measureMode));
 
+let tileFetchPausedUntil = 0;
+let tileFetchResumeTimer = null;
+function deferTileFetches(delayMs = 280) {
+  tileFetchPausedUntil = performance.now() + delayMs;
+  if (tileFetchResumeTimer) clearTimeout(tileFetchResumeTimer);
+  tileFetchResumeTimer = setTimeout(() => {
+    tileFetchResumeTimer = null;
+    stateDirty = true;
+  }, delayMs + 16);
+}
+
 function zoomAt(sx, sy, factor) {
   const old = camera.scale;
-  const neu = clamp(old * factor, minScale, maxScale);
+  const neu = clamp(old * factor, minScale, getMaxScale());
   if (neu === old) return;
   const mWorld = s2w(sx, sy);
   camera.x = mWorld.x - (sx / neu);
   camera.y = mWorld.y - (sy / neu);
   camera.scale = neu;
+  deferTileFetches(280);
   coverageDirty = true;
   stateDirty = true;
 }
 
-if (zoomInBtn) zoomInBtn.addEventListener('click', () => zoomAt(viewWidth / 2, viewHeight / 2, 1.25));
-if (zoomOutBtn) zoomOutBtn.addEventListener('click', () => zoomAt(viewWidth / 2, viewHeight / 2, 0.8));
+if (zoomInBtn) zoomInBtn.addEventListener('click', () => zoomAt(viewWidth / 2, viewHeight / 2, 1.4));
+if (zoomOutBtn) zoomOutBtn.addEventListener('click', () => zoomAt(viewWidth / 2, viewHeight / 2, 1 / 1.4));
 
 // --- Utils ---
 function appendCapped(el, msg, maxLines = 300) {
@@ -1247,7 +1263,7 @@ function fitCameraToBounds(bounds, paddingPx = 60) {
   const pad = Math.min(paddingPx, Math.floor(Math.min(viewWidth, viewHeight) * 0.14));
   const sx = Math.max(1, viewWidth - 2 * pad) / width;
   const sy = Math.max(1, viewHeight - 2 * pad) / height;
-  const newScale = clamp(Math.min(sx, sy), minScale, maxScale);
+  const newScale = clamp(Math.min(sx, sy), minScale, Math.min(getMaxScale(), 10));
   const cx = (bounds.minX + bounds.maxX) * 0.5;
   const cy = (bounds.minY + bounds.maxY) * 0.5;
   camera.scale = newScale;
@@ -1669,27 +1685,54 @@ function drawBasemapTiles() {
     minTy = clamp(Math.floor(tNW.y), 0, nTiles - 1);
     maxTy = clamp(Math.floor(tSE.y), 0, nTiles - 1);
     const cnt = (maxTx - minTx + 1) * (maxTy - minTy + 1);
-    if (cnt <= 49 || z <= 4) break;
+    if (cnt <= 64 || z <= 4) break;
     z--;
   }
 
+  const allowTileFetch = performance.now() >= tileFetchPausedUntil;
   ctx.save();
   ctx.globalAlpha = clamp(geoRef.basemapOpacity ?? 0.72, 0.05, 1);
   ctx.imageSmoothingEnabled = true;
   for (let ty = minTy; ty <= maxTy; ty++) {
     for (let tx = minTx; tx <= maxTx; tx++) {
-      const img = tileCache.getTile(geoRef.basemap, z, tx, ty);
-      if (!img) continue;
       const cNW = tileToLatLon(tx, ty, z);
       const cSE = tileToLatLon(tx + 1, ty + 1, z);
       const xyNW = llToXY(cNW.lat, cNW.lon, geoRef.originLat, geoRef.originLon, metersPerPixel);
       const xySE = llToXY(cSE.lat, cSE.lon, geoRef.originLat, geoRef.originLon, metersPerPixel);
       const pNW = w2s(xyNW.x, xyNW.y);
       const pSE = w2s(xySE.x, xySE.y);
-      const wPx = pSE.x - pNW.x;
-      const hPx = pSE.y - pNW.y;
-      if (wPx > 0.5 && hPx > 0.5) {
-        ctx.drawImage(img, pNW.x, pNW.y, wPx + 0.6, hPx + 0.6);
+      const x0 = Math.round(pNW.x);
+      const y0 = Math.round(pNW.y);
+      const x1 = Math.round(pSE.x);
+      const y1 = Math.round(pSE.y);
+      const rw = x1 - x0;
+      const rh = y1 - y0;
+      if (!(rw > 0 && rh > 0)) continue;
+
+      const img = allowTileFetch
+        ? tileCache.getTile(geoRef.basemap, z, tx, ty)
+        : (typeof tileCache.peekTile === 'function' ? tileCache.peekTile(geoRef.basemap, z, tx, ty) : null);
+      if (img) {
+        ctx.drawImage(img, x0, y0, rw, rh);
+      } else if (typeof tileCache.peekTile === 'function') {
+        const wx = ((tx % nTiles) + nTiles) % nTiles;
+        const minAz = 4;
+        for (let az = z - 1; az >= minAz; az--) {
+          const factor = 1 << (z - az);
+          const atx = Math.floor(wx / factor);
+          const aty = Math.floor(ty / factor);
+          const parentImg = tileCache.peekTile(geoRef.basemap, az, atx, aty);
+          if (parentImg) {
+            const iw = parentImg.naturalWidth || parentImg.width || 256;
+            const ih = parentImg.naturalHeight || parentImg.height || 256;
+            const sw = iw / factor;
+            const sh = ih / factor;
+            const sx = (wx - atx * factor) * sw;
+            const sy = (ty - aty * factor) * sh;
+            ctx.drawImage(parentImg, sx, sy, sw, sh, x0, y0, rw, rh);
+            break;
+          }
+        }
       }
     }
   }
@@ -1728,15 +1771,29 @@ function drawStatic() {
   const hasMap = drawBasemapTiles();
   drawGrid(hasMap);
 
-  // Shaded DEM hillshade & contour lines overlay
+  // Shaded DEM hillshade & contour lines overlay (viewport-cropped for deep zoom stability)
   if (currentTerrain && geoRef.showHillshade && hillshadeCanvas.width > 0 && hillshadeCanvas.height > 0) {
     const tl = w2s(currentTerrain.minX, currentTerrain.minY);
     const br = w2s(currentTerrain.maxX, currentTerrain.maxY);
-    ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.globalAlpha = hasMap ? 0.55 : 0.85;
-    ctx.drawImage(hillshadeCanvas, tl.x, tl.y, br.x - tl.x, br.y - tl.y);
-    ctx.restore();
+    const dstW = br.x - tl.x;
+    const dstH = br.y - tl.y;
+    if (dstW > 0.5 && dstH > 0.5) {
+      const dx0 = Math.max(0, tl.x);
+      const dy0 = Math.max(0, tl.y);
+      const dx1 = Math.min(viewWidth, br.x);
+      const dy1 = Math.min(viewHeight, br.y);
+      if (dx1 > dx0 && dy1 > dy0) {
+        const sx = ((dx0 - tl.x) / dstW) * hillshadeCanvas.width;
+        const sy = ((dy0 - tl.y) / dstH) * hillshadeCanvas.height;
+        const sw = ((dx1 - dx0) / dstW) * hillshadeCanvas.width;
+        const sh = ((dy1 - dy0) / dstH) * hillshadeCanvas.height;
+        ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        ctx.globalAlpha = hasMap ? 0.55 : 0.85;
+        ctx.drawImage(hillshadeCanvas, sx, sy, sw, sh, dx0, dy0, dx1 - dx0, dy1 - dy0);
+        ctx.restore();
+      }
+    }
   }
 
   // Coverage heatmap overlay
@@ -1753,7 +1810,7 @@ function drawStatic() {
   // Measurement line
   if (measurePts.length) {
     ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-    ctx.lineWidth = Math.max(1, 2 * camera.scale);
+    ctx.lineWidth = 2;
     ctx.beginPath();
     const a = w2s(measurePts[0].x, measurePts[0].y);
     ctx.moveTo(a.x, a.y);
@@ -1765,7 +1822,7 @@ function drawStatic() {
       const mid = { x: (measurePts[0].x + measurePts[1].x) / 2, y: (measurePts[0].y + measurePts[1].y) / 2 };
       const ms = w2s(mid.x, mid.y);
       ctx.fillStyle = 'rgba(0,0,0,0.75)';
-      ctx.font = `${clamp(12 * camera.scale, 10, 16)}px sans-serif`;
+      ctx.font = '12px sans-serif';
       ctx.fillText(measureResult.textContent || '', ms.x + 6, ms.y - 6);
     }
   }
@@ -1773,7 +1830,7 @@ function drawStatic() {
   // Obstacles (BVH viewport culling + world-space Path2D cache)
   const viewport = getViewport();
   const visibleObstacles = spatialIndex.query(viewport);
-  const labelFontPx = clamp(12 * camera.scale, 9, 15);
+  const labelFontPx = 12;
 
   for (const ob of visibleObstacles) {
     const obBounds = ob.type === 'polygon' ? (ob.bounds || getPolygonBounds(ob.points)) : null;
@@ -1796,12 +1853,12 @@ function drawStatic() {
       ctx.translate(-camera.x, -camera.y);
       ctx.fillStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${fillAlpha})`;
       ctx.fill(path);
-      ctx.lineWidth = Math.max(1 / camera.scale, 1);
+      ctx.lineWidth = 1.5 / camera.scale;
       ctx.strokeStyle = `rgba(${Math.max(0, rgb[0] - 40)},${Math.max(0, rgb[1] - 40)},${Math.max(0, rgb[2] - 40)},${strokeAlpha})`;
       ctx.stroke(path);
 
       if (selected && selected.type === 'obstacle' && selected.ref === ob) {
-        ctx.lineWidth = Math.max(2 / camera.scale, 3);
+        ctx.lineWidth = 2.5 / camera.scale;
         ctx.strokeStyle = 'rgba(0,120,255,0.9)';
         ctx.stroke(path);
       }
@@ -1822,7 +1879,7 @@ function drawStatic() {
       ctx.arc(s.x, s.y, r, 0, TWO_PI);
       ctx.fillStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${fillAlpha})`;
       ctx.fill();
-      ctx.lineWidth = Math.max(1, 1 * camera.scale);
+      ctx.lineWidth = 1.5;
       ctx.strokeStyle = `rgba(${Math.max(0, rgb[0] - 40)},${Math.max(0, rgb[1] - 40)},${Math.max(0, rgb[2] - 40)},${strokeAlpha})`;
       ctx.stroke();
 
@@ -1830,7 +1887,7 @@ function drawStatic() {
         ctx.beginPath();
         ctx.arc(s.x, s.y, r + 4, 0, TWO_PI);
         ctx.strokeStyle = 'rgba(0,120,255,0.9)';
-        ctx.lineWidth = Math.max(2, 2 * camera.scale);
+        ctx.lineWidth = 2.5;
         ctx.stroke();
       }
 
@@ -1931,24 +1988,42 @@ function drawStatic() {
     }
   }
 
+  // Constant screen-space radii for network nodes so markers never balloon on zoom
+  const relayScreenR = 9;
+  const hiveScreenR = 7.5;
+  const serverScreenR = 9;
+  const drawNodeLabel = (text, x, y, font) => {
+    ctx.save();
+    ctx.font = font;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(255,255,255,0.88)';
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = '#0f172a';
+    ctx.fillText(text, x, y);
+    ctx.restore();
+  };
+
   // ACK halos
   const now = performance.now(), pulseDuration = 2000;
   for (const n of [...relays, ...hives]) {
     if (!n.ackPulses) continue;
     n.ackPulses = n.ackPulses.filter(p => (now - p.t) < pulseDuration);
+    const baseR = (n.role === 'relay' || relays.includes(n)) ? relayScreenR : hiveScreenR;
     for (const p of n.ackPulses) {
       const k = Math.min(1, (now - p.t) / pulseDuration);
       const s = w2s(n.x, n.y);
       ctx.beginPath();
-      ctx.arc(s.x, s.y, Math.max(6, (14 + 10 * k) * camera.scale), 0, TWO_PI);
+      ctx.arc(s.x, s.y, baseR + 4 + 14 * k, 0, TWO_PI);
       ctx.strokeStyle = `rgba(0,200,0,${1 - k})`;
-      ctx.lineWidth = Math.max(1.5, 4 * camera.scale);
+      ctx.lineWidth = 2.5;
       ctx.stroke();
     }
   }
 
   // Relays (teal rotated diamond)
-  const relayScreenR = Math.max(6, 11 * camera.scale);
   for (const r of relays) {
     const s = w2s(r.x, r.y);
     const st = networkAnalysis?.nodeStatus?.get(r.id)?.status;
@@ -1972,36 +2047,36 @@ function drawStatic() {
     ctx.lineTo(s.x - relayScreenR, s.y);
     ctx.closePath();
     ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
 
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.arc(s.x, s.y, Math.max(2, relayScreenR * 0.28), 0, TWO_PI);
+    ctx.arc(s.x, s.y, 2.6, 0, TWO_PI);
     ctx.fill();
 
     if (selected && selected.type === 'relay' && selected.ref === r) {
       ctx.beginPath();
-      ctx.arc(s.x, s.y, relayScreenR + Math.max(4, 5 * camera.scale), 0, TWO_PI);
+      ctx.arc(s.x, s.y, relayScreenR + 4.5, 0, TWO_PI);
       ctx.strokeStyle = 'rgba(0,120,255,0.9)';
-      ctx.lineWidth = Math.max(2, 2.5 * camera.scale);
+      ctx.lineWidth = 2.5;
       ctx.stroke();
     }
 
     if (st === 'offline') {
       ctx.fillStyle = '#dc2626';
       ctx.font = 'bold 11px sans-serif';
-      ctx.fillText('!', s.x + relayScreenR + 4, s.y + 4);
+      ctx.fillText('!', s.x + relayScreenR + 5, s.y + 4);
     }
 
     if (camera.scale >= 0.08) {
       const altSuffix = currentTerrain ? ` · ${sampleTerrainElevation(currentTerrain, r.x, r.y).toFixed(0)}m` : '';
-      ctx.fillStyle = '#0f172a';
-      ctx.font = `600 ${labelFontPx}px sans-serif`;
-      ctx.fillText(`${r.id} (${r.heightM ?? 5}m${altSuffix})`, s.x - 32, s.y - relayScreenR - 6);
+      drawNodeLabel(`${r.id} (${r.heightM ?? 5}m${altSuffix})`, s.x, s.y - relayScreenR - 6, `600 ${labelFontPx}px sans-serif`);
     }
   }
 
   // Hives
-  const hiveScreenR = Math.max(5, 10 * camera.scale);
   for (const h of hives) {
     const s = w2s(h.x, h.y);
     const st = networkAnalysis?.nodeStatus?.get(h.id)?.status;
@@ -2021,53 +2096,54 @@ function drawStatic() {
     ctx.beginPath();
     ctx.arc(s.x, s.y, hiveScreenR, 0, TWO_PI);
     ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
 
     if (h.canRelay) {
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.arc(s.x, s.y, Math.max(2, hiveScreenR * 0.55), 0, TWO_PI);
+      ctx.arc(s.x, s.y, 4.2, 0, TWO_PI);
       ctx.stroke();
     }
 
     if (selected && selected.type === 'hive' && selected.ref === h) {
       ctx.beginPath();
-      ctx.arc(s.x, s.y, hiveScreenR + Math.max(3, 4 * camera.scale), 0, TWO_PI);
+      ctx.arc(s.x, s.y, hiveScreenR + 4, 0, TWO_PI);
       ctx.strokeStyle = 'rgba(0,120,255,0.9)';
-      ctx.lineWidth = Math.max(2, 2.5 * camera.scale);
+      ctx.lineWidth = 2.5;
       ctx.stroke();
     }
     if (camera.scale >= 0.08) {
       const altSuffix = currentTerrain ? ` · ${sampleTerrainElevation(currentTerrain, h.x, h.y).toFixed(0)}m` : '';
-      ctx.fillStyle = '#0f172a';
-      ctx.font = `${labelFontPx}px sans-serif`;
-      ctx.fillText(`${h.id} (${h.heightM ?? 1.2}m${altSuffix})`, s.x - 34, s.y - hiveScreenR - 6);
+      drawNodeLabel(`${h.id} (${h.heightM ?? 1.2}m${altSuffix})`, s.x, s.y - hiveScreenR - 6, `${labelFontPx}px sans-serif`);
     }
   }
 
   // Server
-  const serverScreenR = Math.max(6, 12 * camera.scale);
   const ss = w2s(server.x, server.y);
   ctx.fillStyle = '#dc2626';
   ctx.beginPath();
   ctx.arc(ss.x, ss.y, serverScreenR, 0, TWO_PI);
   ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
   if (selected && selected.type === 'server') {
     ctx.beginPath();
-    ctx.arc(ss.x, ss.y, serverScreenR + Math.max(4, 5 * camera.scale), 0, TWO_PI);
+    ctx.arc(ss.x, ss.y, serverScreenR + 4.5, 0, TWO_PI);
     ctx.strokeStyle = 'rgba(0,120,255,0.9)';
-    ctx.lineWidth = Math.max(2, 2.5 * camera.scale);
+    ctx.lineWidth = 2.5;
     ctx.stroke();
   }
   const srvAltSuffix = currentTerrain ? ` · ${sampleTerrainElevation(currentTerrain, server.x, server.y).toFixed(0)}m` : '';
-  ctx.fillStyle = '#0f172a';
-  ctx.font = `600 ${labelFontPx}px sans-serif`;
-  ctx.fillText(`${server.id} (${server.heightM ?? 10}m${srvAltSuffix})`, ss.x - 44, ss.y - serverScreenR - 6);
+  drawNodeLabel(`${server.id} (${server.heightM ?? 10}m${srvAltSuffix})`, ss.x, ss.y - serverScreenR - 6, `600 ${labelFontPx}px sans-serif`);
 }
 
 function drawWaves() {
   ctx.setTransform(viewDpr, 0, 0, viewDpr, 0, 0);
-  ctx.lineWidth = Math.max(1, 2 * camera.scale);
+  ctx.lineWidth = 2;
   for (const o of waves) {
     const cap = o.maxRadius ?? getRange();
     const s = w2s(o.x, o.y);
@@ -2244,7 +2320,9 @@ function drawMinimap() {
 
   const vx = mmx(camera.x), vy = mmy(camera.y);
   const vw = (viewWidth / camera.scale) * ms, vh = (viewHeight / camera.scale) * ms;
-  mctx.strokeStyle = '#007bff'; mctx.lineWidth = 2; mctx.strokeRect(vx, vy, vw, vh);
+  const dw = Math.max(4, vw), dh = Math.max(4, vh);
+  const dx = vx + (vw - dw) * 0.5, dy = vy + (vh - dh) * 0.5;
+  mctx.strokeStyle = '#007bff'; mctx.lineWidth = 2; mctx.strokeRect(dx, dy, dw, dh);
   minimap._map = { b, ms, offX, offY, mmx, mmy };
 }
 
@@ -2443,7 +2521,7 @@ canvas.addEventListener('pointerdown', e => {
 
   // Click a ★ suggested relay pin directly to convert it to a real Relay
   const isTouch = e.pointerType === 'touch';
-  const R = isTouch ? Math.max(24, 22 / camera.scale) : Math.max(15, 12 / camera.scale);
+  const R = (isTouch ? 26 : 14) / camera.scale;
   if (suggestedRelays.length > 0 && !e.shiftKey) {
     for (let i = 0; i < suggestedRelays.length; i++) {
       const sr = suggestedRelays[i];
@@ -2529,10 +2607,11 @@ canvas.addEventListener('pointermove', e => {
     const midSx = (p1.sx + p2.sx) * 0.5;
     const midSy = (p1.sy + p2.sy) * 0.5;
     const d = Math.max(1, Math.hypot(p2.sx - p1.sx, p2.sy - p1.sy));
-    const neu = clamp(pinchState.startScale * (d / pinchState.startDist), minScale, maxScale);
+    const neu = clamp(pinchState.startScale * (d / pinchState.startDist), minScale, getMaxScale());
     camera.scale = neu;
     camera.x = pinchState.midWorldX - (midSx / neu);
     camera.y = pinchState.midWorldY - (midSy / neu);
+    deferTileFetches(280);
     coverageDirty = true;
     stateDirty = true;
     return;
@@ -2653,7 +2732,7 @@ canvas.addEventListener('wheel', e => {
     const ob = selected.ref;
     const hitWheel = ob.type === 'polygon'
       ? obstacleContainsPoint(ob, m.x, m.y)
-      : Math.hypot(m.x - ob.x, m.y - ob.y) <= ob.radius + 20;
+      : Math.hypot(m.x - ob.x, m.y - ob.y) <= ob.radius + 20 / camera.scale;
     if (hitWheel) {
       if (e.shiftKey) {
         e.preventDefault();
@@ -2670,7 +2749,8 @@ canvas.addEventListener('wheel', e => {
   }
 
   e.preventDefault();
-  const factor = (e.deltaY < 0) ? 1.1 : 0.9;
+  const zoomStep = 1.18;
+  const factor = (e.deltaY < 0) ? zoomStep : (1 / zoomStep);
   zoomAt(s.x, s.y, factor);
 }, { passive: false });
 
@@ -3080,8 +3160,8 @@ setSelected(null);
 
 // Measure tool helpers
 function findSnapPoint(m) {
-  const snapDistH = Math.max(15, 12 / camera.scale);
-  const snapDistS = Math.max(18, 14 / camera.scale);
+  const snapDistH = 16 / camera.scale;
+  const snapDistS = 18 / camera.scale;
   for (const h of hives) {
     if (Math.hypot(m.x - h.x, m.y - h.y) < snapDistH) return { x: h.x, y: h.y, label: h.id, ref: h };
   }
@@ -3437,7 +3517,7 @@ function loadState(obj, opts) {
   if (obj.camera && isNum(obj.camera.x) && isNum(obj.camera.y) && isNum(obj.camera.scale)) {
     camera.x = obj.camera.x;
     camera.y = obj.camera.y;
-    camera.scale = clamp(obj.camera.scale, minScale, maxScale);
+    camera.scale = clamp(obj.camera.scale, minScale, getMaxScale());
   }
   if (isNum(s.metersPerPixel)) metersPerPixel = clamp(s.metersPerPixel, 0.001, 10000);
   if (isNum(s.fMHz)) fMHz = clamp(s.fMHz, 100, 10000);

@@ -1,4 +1,4 @@
-// LoRaHiveSim — Open-Source Maps, Terrarium/ASCII DEM, Hillshade & Overpass OSM Loader (v1.6.4)
+// LoRaHiveSim — Open-Source Maps, Terrarium/ASCII DEM, Hillshade & Overpass OSM Loader (v1.6.5)
 // UMD module usable in browser main thread and Node.js.
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -23,28 +23,28 @@
     none: {
       id: 'none',
       name: 'None',
-      maxZoom: 18,
+      maxZoom: 19,
       url: null,
       attribution: ''
     },
     opentopomap: {
       id: 'opentopomap',
       name: 'OpenTopoMap',
-      maxZoom: 17,
+      maxZoom: 16,
       url: (z, x, y) => `https://a.tile.opentopomap.org/${z}/${x}/${y}.png`,
       attribution: '© OpenStreetMap · OpenTopoMap (CC-BY-SA)'
     },
     osm: {
       id: 'osm',
       name: 'OpenStreetMap',
-      maxZoom: 18,
+      maxZoom: 19,
       url: (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
       attribution: '© OpenStreetMap contributors'
     },
     ign_plan: {
       id: 'ign_plan',
       name: 'IGN Plan V2 (FR)',
-      maxZoom: 18,
+      maxZoom: 19,
       url: (z, x, y) =>
         `https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&FORMAT=image/png&TILEMATRIXSET=PM&TILEMATRIX=${z}&TILEROW=${y}&TILECOL=${x}`,
       attribution: '© IGN Géoplateforme (Licence Ouverte 2.0)'
@@ -52,7 +52,7 @@
     ign_ortho: {
       id: 'ign_ortho',
       name: 'IGN Satellite (FR)',
-      maxZoom: 18,
+      maxZoom: 19,
       url: (z, x, y) =>
         `https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&FORMAT=image/jpeg&TILEMATRIXSET=PM&TILEMATRIX=${z}&TILEROW=${y}&TILECOL=${x}`,
       attribution: '© IGN Géoplateforme Ortho (Licence Ouverte 2.0)'
@@ -237,12 +237,13 @@
   }
 
   class TileCache {
-    constructor(maxEntries = 220, onTileLoaded = null) {
+    constructor(maxEntries = 320, onTileLoaded = null) {
       this.maxEntries = Math.max(32, maxEntries | 0);
       this.onTileLoaded = typeof onTileLoaded === 'function' ? onTileLoaded : null;
       this.map = new Map();
       this._rafScheduled = false;
       this._waitingForProxy = false;
+      this._apiTileSucceeded = false;
     }
 
     _notify() {
@@ -278,6 +279,15 @@
       }
     }
 
+    peekTile(layerId, z, tx, ty) {
+      const n = Math.pow(2, z);
+      if (ty < 0 || ty >= n) return null;
+      const wx = ((tx % n) + n) % n;
+      const key = `${layerId}/${z}/${wx}/${ty}`;
+      const existing = this.map.get(key);
+      return existing && existing.status === 'ready' ? existing.img : null;
+    }
+
     getTile(layerId, z, tx, ty) {
       const layer = BASEMAP_LAYERS[layerId];
       if (!layer || !layer.url) return null;
@@ -299,10 +309,14 @@
       const key = `${layerId}/${z}/${wx}/${ty}`;
       const existing = this.map.get(key);
       if (existing) {
-        // Touch for LRU ordering
-        this.map.delete(key);
-        this.map.set(key, existing);
-        return existing.status === 'ready' ? existing.img : null;
+        if (existing.status === 'error' && existing.errorAt && (Date.now() - existing.errorAt) > 8000) {
+          this.map.delete(key);
+        } else {
+          // Touch for LRU ordering
+          this.map.delete(key);
+          this.map.set(key, existing);
+          return existing.status === 'ready' ? existing.img : null;
+        }
       }
 
       const entry = { status: 'loading', img: null };
@@ -327,9 +341,11 @@
             }
             entry.img = drawable;
             entry.status = 'ready';
+            this._apiTileSucceeded = true;
             this._notify();
           } catch (_) {
             entry.status = 'error';
+            entry.errorAt = Date.now();
             entry.img = null;
           }
         })();
@@ -347,18 +363,21 @@
       img.onload = () => {
         if (triedRootFallback) {
           localProxyMode = 'root';
+        } else if (url === apiTileUrl) {
+          this._apiTileSucceeded = true;
         }
         entry.status = 'ready';
         entry.img = img;
         this._notify();
       };
       img.onerror = () => {
-        if (!triedRootFallback && localProxyAvailable === true && url === apiTileUrl && hasHttpBaseUrl()) {
+        if (!triedRootFallback && !this._apiTileSucceeded && localProxyAvailable === true && url === apiTileUrl && hasHttpBaseUrl()) {
           triedRootFallback = true;
           img.src = rootTileUrl;
           return;
         }
         entry.status = 'error';
+        entry.errorAt = Date.now();
         entry.img = null;
       };
       img.src = url;

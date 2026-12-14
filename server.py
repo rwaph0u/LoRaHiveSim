@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LoRaHiveSim v1.6.3 — Local static server + same-origin & JSONP map/DEM proxy.
+LoRaHiveSim v1.6.5 — Local static server + same-origin & JSONP map/DEM proxy.
 
 Serves LoRaHiveSim static files and exposes both /api/* routes AND root-level
 asset fallbacks (health.js, elev-grid.js, geocode.js, tile-proxy.png) so
@@ -32,13 +32,13 @@ except ImportError:
     PilImage = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-APP_VERSION = "1.6.4"
+APP_VERSION = "1.6.5"
 USER_AGENT = "LoRaHiveSim/1.6 (https://github.com/rwaph0u/LoRaHiveSim)"
 TILE_TIMEOUT_SEC = 10.0
 API_TIMEOUT_SEC = 10.0
 OVERPASS_TIMEOUT_SEC = 20.0
 MAX_OVERPASS_BODY = 32 * 1024
-UPSTREAM_TILE_SEM = threading.Semaphore(4)
+UPSTREAM_TILE_SEM = threading.Semaphore(6)
 
 BASEMAP_TEMPLATES = {
     "opentopomap": (
@@ -61,6 +61,13 @@ BASEMAP_TEMPLATES = {
         "&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}",
         "image/jpeg",
     ),
+}
+
+BASEMAP_MAX_ZOOM = {
+    "opentopomap": 17,
+    "osm": 19,
+    "ign_plan": 19,
+    "ign_ortho": 19,
 }
 
 OVERPASS_MIRRORS = (
@@ -642,7 +649,9 @@ class LoRaHiveSimHandler(SimpleHTTPRequestHandler):
                     continue
             except Exception as exc:
                 last_err = f"Upstream unreachable: {exc}"
-                if idx + 1 < len(urls):
+                is_timeout = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+                if idx + 1 < len(urls) and (urls[idx + 1] != url or not is_timeout):
+                    time.sleep(0.05)
                     continue
 
         self._send_json(502, {"error": last_err or "Upstream error"})
@@ -660,7 +669,7 @@ class LoRaHiveSimHandler(SimpleHTTPRequestHandler):
             self._handle_cached_upstream(f"tile/{layer}/{z}/{x}/{y}", urls, fallback_ct, throttled=True)
         else:
             url = tmpl.format(z=z, x=x, y=y)
-            self._handle_cached_upstream(f"tile/{layer}/{z}/{x}/{y}", url, fallback_ct, throttled=True)
+            self._handle_cached_upstream(f"tile/{layer}/{z}/{x}/{y}", [url, url], fallback_ct, throttled=True)
 
     def _handle_openmeteo(self, query):
         qs = urllib.parse.parse_qs(query, keep_blank_values=False)
@@ -792,7 +801,7 @@ class LoRaHiveSimHandler(SimpleHTTPRequestHandler):
             if layer not in BASEMAP_TEMPLATES:
                 self._send_json(404, {"error": f"Unknown basemap layer: {layer}"})
                 return
-            xyz = validate_xyz(qs.get("z", [""])[0], qs.get("x", [""])[0], qs.get("y", [""])[0], 18)
+            xyz = validate_xyz(qs.get("z", [""])[0], qs.get("x", [""])[0], qs.get("y", [""])[0], BASEMAP_MAX_ZOOM.get(layer, 18))
             if xyz is None:
                 self._send_json(400, {"error": "Invalid tile coordinates"})
                 return
@@ -805,7 +814,7 @@ class LoRaHiveSimHandler(SimpleHTTPRequestHandler):
             if layer not in BASEMAP_TEMPLATES:
                 self._send_json(404, {"error": f"Unknown basemap layer: {layer}"})
                 return
-            xyz = validate_xyz(m.group(2), m.group(3), m.group(4), 18)
+            xyz = validate_xyz(m.group(2), m.group(3), m.group(4), BASEMAP_MAX_ZOOM.get(layer, 18))
             if xyz is None:
                 self._send_json(400, {"error": "Invalid tile coordinates"})
                 return

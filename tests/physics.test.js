@@ -693,6 +693,17 @@ test('map-data overpassToGeoJSON and parseEsriAsciiGrid parse OSM features and D
     ['/api/', 'api/', 'http://localhost:8080/api/'],
     'getCandidateApiBases provides sandbox-safe API candidates outside HTTP pages'
   );
+
+  assert.equal(MapData.BASEMAP_LAYERS.ign_ortho.maxZoom, 19);
+  assert.equal(MapData.BASEMAP_LAYERS.ign_plan.maxZoom, 19);
+  assert.equal(MapData.BASEMAP_LAYERS.osm.maxZoom, 19);
+  assert.equal(MapData.BASEMAP_LAYERS.opentopomap.maxZoom, 16);
+  const tc = new MapData.TileCache(32);
+  tc.map.set('ign_ortho/19/100/200', { status: 'ready', img: { mock: true } });
+  tc.map.set('ign_ortho/19/100/201', { status: 'loading', img: null });
+  assert.deepEqual(tc.peekTile('ign_ortho', 19, 100, 200), { mock: true });
+  assert.equal(tc.peekTile('ign_ortho', 19, 100, 201), null);
+  assert.equal(tc.peekTile('ign_ortho', 19, 100, -1), null);
 });
 
 test('Static integrity: HTML IDs, data-i18n keys, and UTF-8 cleanliness', () => {
