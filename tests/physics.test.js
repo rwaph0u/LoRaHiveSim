@@ -704,6 +704,22 @@ test('map-data overpassToGeoJSON and parseEsriAsciiGrid parse OSM features and D
   assert.deepEqual(tc.peekTile('ign_ortho', 19, 100, 200), { mock: true });
   assert.equal(tc.peekTile('ign_ortho', 19, 100, 201), null);
   assert.equal(tc.peekTile('ign_ortho', 19, 100, -1), null);
+
+  const xmlErr = '<?xml version="1.0" encoding="UTF-8"?><html><body><p><strong style="color:#FF0000">Error</strong>: runtime error: open64: 2 No such file or directory /opt/osm/db//osm3s_osm_base</p></body></html>';
+  assert.throws(
+    () => MapData.parseOverpassResponseText(xmlErr, 'text/html'),
+    (err) => /runtime error/i.test(err.message) && !/Unexpected token/i.test(err.message),
+    'parseOverpassResponseText extracts readable error from Overpass XML/HTML error responses'
+  );
+  assert.throws(
+    () => MapData.parseOverpassResponseText(JSON.stringify({ elements: [], remark: 'runtime error: Query timed out' }), 'application/json'),
+    /runtime error/i
+  );
+  const validOv = MapData.parseOverpassResponseText(
+    JSON.stringify({ elements: [{ type: 'node', id: 1, lat: 45, lon: 3 }] }),
+    'application/json'
+  );
+  assert.equal(validOv.elements.length, 1);
 });
 
 test('Static integrity: HTML IDs, data-i18n keys, and UTF-8 cleanliness', () => {

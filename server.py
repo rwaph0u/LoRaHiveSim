@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LoRaHiveSim v1.6.5 — Local static server + same-origin & JSONP map/DEM proxy.
+LoRaHiveSim v1.6.6 — Local static server + same-origin & JSONP map/DEM proxy.
 
 Serves LoRaHiveSim static files and exposes both /api/* routes AND root-level
 asset fallbacks (health.js, elev-grid.js, geocode.js, tile-proxy.png) so
@@ -32,7 +32,7 @@ except ImportError:
     PilImage = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-APP_VERSION = "1.6.5"
+APP_VERSION = "1.6.6"
 USER_AGENT = "LoRaHiveSim/1.6 (https://github.com/rwaph0u/LoRaHiveSim)"
 TILE_TIMEOUT_SEC = 10.0
 API_TIMEOUT_SEC = 10.0
@@ -72,9 +72,66 @@ BASEMAP_MAX_ZOOM = {
 
 OVERPASS_MIRRORS = (
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
+    "https://ovp.dresel.systems/api/interpreter",
+    "https://maps.vk.com/osm/tools/overpass/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
     "https://lz4.overpass-api.de/api/interpreter",
 )
+_OVERPASS_LOCK = threading.Lock()
+_LAST_GOOD_OVERPASS = [None, 0.0]
+RE_OVERPASS_BBOX = re.compile(
+    r"\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)"
+)
+RE_HTML_ERROR = re.compile(r"Error\s*</strong>\s*:\s*([^<]+)", re.IGNORECASE)
+
+
+def _select_dresel_mirror(query_text):
+    m = RE_OVERPASS_BBOX.search(query_text or "")
+    if not m:
+        return None
+    try:
+        south, west, north, east = (float(m.group(i)) for i in range(1, 5))
+    except ValueError:
+        return None
+    lat = 0.5 * (south + north)
+    lon = 0.5 * (west + east)
+    if 34.0 <= lat <= 72.0 and -25.0 <= lon <= 45.0:
+        return "https://ovp.dresel.systems/api/interpreter"
+    if 24.0 <= lat <= 75.0 and -170.0 <= lon <= -50.0:
+        return "https://ovp.dresel.systems/api-na/interpreter"
+    if 7.0 <= lat < 24.0 and -118.0 <= lon <= -58.0:
+        return "https://ovp.dresel.systems/api-ca/interpreter"
+    if -58.0 <= lat <= 13.0 and -85.0 <= lon <= -32.0:
+        return "https://ovp.dresel.systems/api-sa/interpreter"
+    if -36.0 <= lat < 34.0 and -20.0 <= lon <= 55.0:
+        return "https://ovp.dresel.systems/api-af/interpreter"
+    if -50.0 <= lat <= 0.0 and 110.0 <= lon <= 180.0:
+        return "https://ovp.dresel.systems/api-oc/interpreter"
+    if -12.0 <= lat <= 75.0 and 26.0 <= lon <= 180.0:
+        return "https://ovp.dresel.systems/api-as/interpreter"
+    return None
+
+
+def _validate_overpass_json(data, content_type=""):
+    if not data:
+        return False, "Empty response body"
+    stripped = data.lstrip()
+    if not stripped.startswith(b"{"):
+        snippet = stripped[:600].decode("utf-8", errors="replace")
+        err_match = RE_HTML_ERROR.search(snippet)
+        if err_match:
+            return False, err_match.group(1).strip()
+        return False, f"Non-JSON response ({content_type or 'unknown'})"
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+    except Exception as exc:
+        return False, f"Invalid JSON ({exc})"
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("elements"), list):
+        return False, "Missing Overpass elements array"
+    remark = str(parsed.get("remark") or "")
+    if len(parsed["elements"]) == 0 and "runtime error" in remark.lower():
+        return False, f"Overpass runtime error: {remark}"
+    return True, None
 
 RE_ELEV_TERRARIUM = re.compile(r"^/api/elev/terrarium/(\d+)/(\d+)/(\d+)\.png$")
 RE_ELEV_MAPTERHORN = re.compile(r"^/api/elev/mapterhorn/(\d+)/(\d+)/(\d+)\.webp$")
@@ -711,27 +768,54 @@ class LoRaHiveSimHandler(SimpleHTTPRequestHandler):
             return
         if text.startswith("data="):
             encoded_body = text.encode("utf-8")
+            raw_query = urllib.parse.unquote_plus(text[5:])
         else:
             encoded_body = ("data=" + urllib.parse.quote(text)).encode("utf-8")
+            raw_query = text
 
-        last_err = "Overpass mirrors unreachable"
-        for mirror in OVERPASS_MIRRORS:
+        dresel_mirror = _select_dresel_mirror(raw_query)
+        candidates = []
+        with _OVERPASS_LOCK:
+            last_mirror, last_ts = _LAST_GOOD_OVERPASS
+            if last_mirror and (time.monotonic() - last_ts) < 600.0:
+                if "ovp.dresel.systems" not in last_mirror or last_mirror == dresel_mirror:
+                    candidates.append(last_mirror)
+
+        for m in (
+            "https://overpass-api.de/api/interpreter",
+            dresel_mirror,
+            "https://maps.vk.com/osm/tools/overpass/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter",
+            "https://lz4.overpass-api.de/api/interpreter",
+        ):
+            if m and m not in candidates:
+                candidates.append(m)
+
+        errors = []
+        for mirror in candidates:
             try:
-                status, _, data = fetch_upstream(
+                status, ct, data = fetch_upstream(
                     mirror,
                     method="POST",
                     body=encoded_body,
                     headers={"Content-Type": "application/x-www-form-urlencoded"},
                     timeout=OVERPASS_TIMEOUT_SEC,
                 )
-                if status == 200 and data:
+                if status != 200:
+                    errors.append(f"{mirror}: HTTP {status}")
+                    continue
+                ok, err_reason = _validate_overpass_json(data, ct)
+                if ok:
+                    with _OVERPASS_LOCK:
+                        _LAST_GOOD_OVERPASS[0] = mirror
+                        _LAST_GOOD_OVERPASS[1] = time.monotonic()
                     self._send_bytes(200, "application/json; charset=utf-8", data, "no-store")
                     return
-                last_err = f"{mirror} returned HTTP {status}"
+                errors.append(f"{mirror}: {err_reason}")
             except Exception as exc:
-                last_err = f"{mirror}: {exc}"
+                errors.append(f"{mirror}: {exc}")
 
-        self._send_json(502, {"error": last_err})
+        self._send_json(502, {"error": "; ".join(errors[:4]) or "Overpass mirrors unreachable"})
 
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)

@@ -1,4 +1,4 @@
-// LoRaHiveSim — Open-Source Maps, Terrarium/ASCII DEM, Hillshade & Overpass OSM Loader (v1.6.5)
+// LoRaHiveSim — Open-Source Maps, Terrarium/ASCII DEM, Hillshade & Overpass OSM Loader (v1.6.6)
 // UMD module usable in browser main thread and Node.js.
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -1552,6 +1552,46 @@
     };
   }
 
+  function selectDreselOverpassUrl(lat, lon) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    if (lat >= 34 && lat <= 72 && lon >= -25 && lon <= 45) return 'https://ovp.dresel.systems/api/interpreter';
+    if (lat >= 24 && lat <= 75 && lon >= -170 && lon <= -50) return 'https://ovp.dresel.systems/api-na/interpreter';
+    if (lat >= 7 && lat < 24 && lon >= -118 && lon <= -58) return 'https://ovp.dresel.systems/api-ca/interpreter';
+    if (lat >= -58 && lat <= 13 && lon >= -85 && lon <= -32) return 'https://ovp.dresel.systems/api-sa/interpreter';
+    if (lat >= -36 && lat < 34 && lon >= -20 && lon <= 55) return 'https://ovp.dresel.systems/api-af/interpreter';
+    if (lat >= -50 && lat <= 0 && lon >= 110 && lon <= 180) return 'https://ovp.dresel.systems/api-oc/interpreter';
+    if (lat >= -12 && lat <= 75 && lon >= 26 && lon <= 180) return 'https://ovp.dresel.systems/api-as/interpreter';
+    return null;
+  }
+
+  function parseOverpassResponseText(text, contentType = '') {
+    const trimmed = typeof text === 'string' ? text.trim() : '';
+    if (!trimmed) {
+      throw new Error('Empty Overpass response');
+    }
+    if (!trimmed.startsWith('{')) {
+      const m = trimmed.match(/<strong[^>]*>\s*Error\s*<\/strong>\s*:\s*([^<]+)/i)
+        || trimmed.match(/Error\s*:\s*([^<\n]+)/i);
+      if (m && m[1]) {
+        throw new Error(m[1].trim());
+      }
+      throw new Error(`Overpass returned non-JSON (${contentType || 'HTML/XML'})`);
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (err) {
+      throw new Error(`Overpass returned invalid JSON (${err?.message || 'parse failed'})`);
+    }
+    if (!parsed || !Array.isArray(parsed.elements)) {
+      throw new Error('Overpass response missing elements array');
+    }
+    if (parsed.elements.length === 0 && typeof parsed.remark === 'string' && /runtime error/i.test(parsed.remark)) {
+      throw new Error(`Overpass ${parsed.remark.trim()}`);
+    }
+    return parsed;
+  }
+
   async function fetchOverpassObstacles(originLat, originLon, radiusKm = 5, opts = {}) {
     const rKm = Math.max(0.2, Math.min(25, Number(radiusKm) || 5));
     const latDelta = (rKm * 1000) / 111320;
@@ -1579,30 +1619,39 @@
     const query = `[out:json][timeout:25][maxsize:16777216];(\n  ${parts.join('\n  ')}\n);\nout body;\n>;\nout skel qt;`;
     const useProxy = localProxyAvailable === true || (localProxyAvailable === null ? await detectLocalProxy() : false);
     const proxyOverpassUrl = `${resolvedApiBase || apiUrl('api/')}overpass`;
-    const endpoints = useProxy
-      ? [
-          proxyOverpassUrl,
-          'https://overpass-api.de/api/interpreter',
-          'https://overpass.kumi.systems/api/interpreter'
-        ]
-      : [
-          'https://overpass-api.de/api/interpreter',
-          'https://overpass.kumi.systems/api/interpreter'
-        ];
+    const directEndpoints = [
+      'https://overpass-api.de/api/interpreter',
+      selectDreselOverpassUrl(originLat, originLon),
+      'https://maps.vk.com/osm/tools/overpass/api/interpreter',
+      'https://overpass.private.coffee/api/interpreter'
+    ].filter(Boolean);
+    const rawEndpoints = useProxy ? [proxyOverpassUrl, ...directEndpoints] : directEndpoints;
+    const endpoints = [];
+    for (const ep of rawEndpoints) {
+      if (ep && !endpoints.includes(ep)) endpoints.push(ep);
+    }
 
     let lastErr = null;
     for (const endpoint of endpoints) {
+      const timeoutMs = endpoint === proxyOverpassUrl ? 45000 : 25000;
       try {
         const res = await fetchWithTimeout(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
           body: 'data=' + encodeURIComponent(query)
-        }, 28000);
+        }, timeoutMs);
+        const text = await res.text();
         if (!res.ok) {
-          lastErr = new Error(`Overpass HTTP ${res.status}`);
+          let detail = `Overpass HTTP ${res.status}`;
+          try {
+            const errJson = JSON.parse(text);
+            if (errJson && errJson.error) detail = errJson.error;
+          } catch (_) {}
+          lastErr = new Error(detail);
           continue;
         }
-        const json = await res.json();
+        const ct = res.headers && typeof res.headers.get === 'function' ? (res.headers.get('content-type') || '') : '';
+        const json = parseOverpassResponseText(text, ct);
         const fc = overpassToGeoJSON(json);
         return {
           geojson: fc,
@@ -1629,6 +1678,7 @@
     parseEsriAsciiGrid,
     renderHillshadeCanvas,
     overpassToGeoJSON,
+    parseOverpassResponseText,
     fetchOverpassObstacles
   };
 }));

@@ -1,4 +1,4 @@
-# LoRaHiveSim — v1.6.5
+# LoRaHiveSim — v1.6.6
 
 > **Realistic 868 MHz LoRa terrain, relief & relay placement planner** featuring **3D DEM relief with ITU-R P.526 Deygout diffraction**, **open-source basemaps (OpenTopoMap, OpenStreetMap, IGN France Plan V2 & Satellite)**, **AWS Terrarium & `.ASC` DEM loaders**, **one-click Overpass OSM obstacles with 2.5D heights**, **Fresnel & terrain elevation profile charts**, **automatic relay spot suggestions**, **Two-Ray Ground RF propagation**, **coverage heatmap**, and **bilingual mobile-first UI (EN/FR)**.  
 > License: **MIT**
@@ -9,7 +9,7 @@
 
 LoRaHiveSim simulates **868 MHz LoRa propagation** between **mesh hives (relaying by default, toggleable per hive for battery-only leaves)**, **optional dedicated hilltop relays (solar/mains masts)**, and a **central server / gateway** over real terrain. It helps you decide **where to place hives and relays on hills or high ground, what mast heights/gains are required, and how LoRa settings (SF/BW/margin) perform across real relief and buildings/forests**.
 
-- **Version**: 1.6.5 (SemVer)
+- **Version**: 1.6.6 (SemVer)
 - **Languages**: English / French (auto-detected, switchable)
 - **License**: MIT
 
@@ -115,6 +115,8 @@ node --test tests/physics.test.js
 
 ## 📜 Changelog
 
+- **1.6.6** — **Resilient Overpass OSM Obstacle Loading**:
+  - Added strict Overpass JSON vs XML/HTML error validation (`_validate_overpass_json` & `parseOverpassResponseText`) and automatic multi-mirror failover (`overpass-api.de`, regional `ovp.dresel.systems`, `maps.vk.com`, `overpass.private.coffee`) in [`server.py`](server.py) and [`map-data.js`](map-data.js).
 - **1.6.5** — **Constant Screen-Space Node Sizing, Deep `z=19` Map Zoom & Smooth Tile Fallback**:
   - Kept server, relay, hive, selection rings, ACK halos, obstacle borders, and haloed labels at crisp constant screen pixel sizes regardless of zoom level, and fixed zoom-aware hit-testing/snap radii.
   - Raised zoom ceiling down to `0.05 m/px` with full Web Mercator `z=19` support for IGN Satellite/Plan and OpenStreetMap (`maxZoom: 16` overzoomed cleanly for OpenTopoMap) plus ancestor-tile fallback while zooming.

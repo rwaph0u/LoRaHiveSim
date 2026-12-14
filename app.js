@@ -1,4 +1,4 @@
-const APP_VERSION = window.APP_VERSION || "1.6.5";
+const APP_VERSION = window.APP_VERSION || "1.6.6";
 
 const P = window.LoRaPhysics;
 const {
@@ -3892,6 +3892,10 @@ function importGeoJSONAsync(text, options) {
         debug('Worker error: ' + (error.message || 'Unknown worker error'));
         geoProgress.style.display = 'none';
         loadGeoBtn.disabled = false;
+        if (pendingOsmImport) {
+          pendingOsmImport = false;
+          setMapStatus(error.message || 'OSM worker error', true);
+        }
       };
     } catch (e) {
       debug('Worker creation failed, falling back to sync import: ' + e.message);
@@ -3932,6 +3936,10 @@ function handleWorkerMessage(e) {
     geoProgress.style.display = 'none';
     loadGeoBtn.disabled = false;
     log(`GeoJSON import complete: ${payload.count} features processed from ${payload.features} total`);
+    if (pendingOsmImport) {
+      pendingOsmImport = false;
+      setMapStatus(currentLang === 'fr' ? `${payload.count} obstacles OSM importés.` : `${payload.count} OSM obstacles imported.`);
+    }
     invalidateRf(true);
     recomputeNetwork();
     if (hives.length > 0 || relays.length > 0 || obstacles.length > 0) {
@@ -3942,6 +3950,10 @@ function handleWorkerMessage(e) {
   } else if (type === 'error') {
     geoProgress.style.display = 'none';
     loadGeoBtn.disabled = false;
+    if (pendingOsmImport) {
+      pendingOsmImport = false;
+      setMapStatus(payload || 'OSM worker error', true);
+    }
     debug('Worker import error: ' + payload);
   }
 }
@@ -4428,6 +4440,7 @@ if (mapSearchInput) {
 }
 if (loadRealTerrainBtn) loadRealTerrainBtn.addEventListener('click', loadRealTerrainForCurrentLocation);
 
+let pendingOsmImport = false;
 if (loadOsmObstaclesBtn) {
   loadOsmObstaclesBtn.addEventListener('click', async () => {
     if (!fetchOverpassObstacles) return;
@@ -4439,6 +4452,7 @@ if (loadOsmObstaclesBtn) {
       return;
     }
     loadOsmObstaclesBtn.disabled = true;
+    pendingOsmImport = false;
     setMapStatus(currentLang === 'fr' ? 'Import des forêts/bâtiments OSM…' : 'Fetching OSM forests & buildings…');
     try {
       geoRef.enabled = true;
@@ -4458,6 +4472,7 @@ if (loadOsmObstaclesBtn) {
       }
       setMapStatus(currentLang === 'fr' ? `Import de ${res.featureCount} obstacles OSM…` : `Importing ${res.featureCount} OSM obstacles…`);
       if (res.geojsonText.length > 50000) {
+        pendingOsmImport = true;
         importGeoJSONAsync(res.geojsonText, {
           originLat: lat,
           originLon: lon,
@@ -4468,9 +4483,11 @@ if (loadOsmObstaclesBtn) {
         });
       } else {
         importGeoJSONSync(res.geojsonText, lat, lon, metersPerPixel);
+        setMapStatus(currentLang === 'fr' ? `${res.featureCount} obstacles OSM importés.` : `${res.featureCount} OSM obstacles imported.`);
       }
       log(`Overpass OSM loaded ${res.featureCount} polygon features.`);
     } catch (err) {
+      pendingOsmImport = false;
       setMapStatus(err.message || 'OSM import failed', true);
       debug('Overpass error: ' + (err.message || err));
     } finally {
