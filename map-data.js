@@ -1,4 +1,4 @@
-// LoRaHiveSim — Open-Source Maps, Terrarium/ASCII DEM, Hillshade & Overpass OSM Loader (v1.6.6)
+// LoRaHiveSim — Open-Source Maps, Terrarium/ASCII DEM, Hillshade & Overpass OSM Loader (v1.7.0)
 // UMD module usable in browser main thread and Node.js.
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -967,7 +967,7 @@
   async function loadServerElevationGrid(originLat, originLon, radiusKm, mpp, onProgress) {
     const rKm = Math.max(0.5, Number(radiusKm) || 5);
     const scaleMpp = Math.max(0.01, Number(mpp) || 10);
-    const query = `elev/grid?lat=${encodeURIComponent(originLat)}&lon=${encodeURIComponent(originLon)}&radiusKm=${encodeURIComponent(rKm)}&mpp=${encodeURIComponent(scaleMpp)}&size=128`;
+    const query = `elev/grid?lat=${encodeURIComponent(originLat)}&lon=${encodeURIComponent(originLon)}&radiusKm=${encodeURIComponent(rKm)}&mpp=${encodeURIComponent(scaleMpp)}&size=192`;
     const candidates = resolvedApiBase ? [resolvedApiBase] : getCandidateApiBases();
     const errs = [];
     for (let i = 0; i < candidates.length; i++) {
@@ -996,7 +996,7 @@
     const rKm = Math.max(0.5, Number(radiusKm) || 5);
     const scaleMpp = Math.max(0.01, Number(mpp) || 10);
     const data = await loadJsonp(
-      `elev-grid.js?lat=${encodeURIComponent(originLat)}&lon=${encodeURIComponent(originLon)}&radiusKm=${encodeURIComponent(rKm)}&mpp=${encodeURIComponent(scaleMpp)}&size=128`,
+      `elev-grid.js?lat=${encodeURIComponent(originLat)}&lon=${encodeURIComponent(originLon)}&radiusKm=${encodeURIComponent(rKm)}&mpp=${encodeURIComponent(scaleMpp)}&size=192`,
       22000
     );
     return parseServerGridPayload(data, onProgress);

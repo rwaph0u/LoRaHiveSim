@@ -914,3 +914,9 @@ textarea {
     font-size: 12px;
   }
 }
+
+/* Collapsible sidebar sections */
+details.fold { margin-top: 10px; }
+details.fold > summary { cursor: pointer; font-weight: 600; padding: 6px 0; list-style: none; border-bottom: 1px solid rgba(128,128,128,.3); }
+details.fold > summary::before { content: "▶ "; font-size: .8em; }
+details.fold[open] > summary::before { content: "▼ "; }

@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
-  <title>LoRaHiveSim v1.6.6 — LoRa Terrain, Relief & Relay Planner</title>
-  <link rel="stylesheet" href="styles.css?v=1.6.6"/>
+  <title>LoRaHiveSim v1.7.0 — LoRa Terrain, Relief & Relay Planner</title>
+  <link rel="stylesheet" href="styles.css?v=1.7.0"/>
   <meta name="description" content="LoRaHiveSim — interactive LoRa 868 MHz simulator with 3D DEM relief (Deygout diffraction), OpenTopoMap/OSM/IGN maps, Overpass obstacles, Fresnel profiles, and relay placement.">
 </head>
 <body>
   <div id="drawerBackdrop" aria-hidden="true"></div>
   <aside id="sidebar">
     <div class="header">
-      <h1 id="appTitle">LoRaHiveSim <span id="appVersion" class="subtle">v1.6.6</span></h1>
+      <h1 id="appTitle">LoRaHiveSim <span id="appVersion" class="subtle">v1.7.0</span></h1>
       <div class="header-actions">
         <div class="lang">
           <label for="langSelect" id="langLabel" data-i18n="Language">Language</label>
@@ -43,12 +43,6 @@
       <button id="measureClearBtn" class="ghost" data-i18n="clear">Clear</button>
     </div>
     
-    <div class="hint small" style="margin-top: 8px;">
-      <strong data-i18n="clickModes">Click Modes:</strong><br>
-      • <kbd>Click</kbd> → <span data-i18n="clickNormal">Hives first, then obstacles</span><br>
-      • <kbd>Shift+Click</kbd> → <span data-i18n="clickShift">Force obstacle selection</span><br>
-      • <kbd>Alt+Click</kbd> → <span data-i18n="clickAlt">Force hive selection only</span>
-    </div>
 
     <div class="accordion open" id="mapTerrainAcc" style="margin-top:12px;">
       <div id="mapTerrainHeader" class="accordion-header open">
@@ -106,6 +100,10 @@
           <input id="osmIncludeBuildingsChk" type="checkbox" checked>
         </div>
         <div class="row">
+          <label data-i18n="showObstacles">Show obstacles</label>
+          <input id="showObstaclesChk" type="checkbox" checked>
+        </div>
+        <div class="row">
           <label data-i18n="showHillshade">Show shaded relief</label>
           <input id="showHillshadeChk" type="checkbox" checked>
         </div>
@@ -115,19 +113,14 @@
         </div>
 
         <div class="btnbar">
-          <button id="demoRidgeBtn" type="button" class="success" data-i18n="demoRidge">⛰️ Demo Hill</button>
-          <button id="demoValleyBtn" type="button" class="secondary" data-i18n="demoValley">🏞️ Demo Valley</button>
           <button id="clearTerrainBtn" type="button" class="ghost" data-i18n="clearTerrain">Clear relief</button>
-        </div>
-        <div class="btnbar">
-          <button id="suggestRelayBtn" type="button" class="warn" data-i18n="suggestRelays">★ Suggest relay spots</button>
-          <button id="clearSuggestBtn" type="button" class="ghost" data-i18n="clearSuggestions" style="display:none;">Clear ★</button>
+          <button id="clearObstaclesBtn" type="button" class="ghost" data-i18n="clearObstacles">Clear obstacles</button>
         </div>
         <div id="mapStatus" class="hint small"></div>
       </div>
     </div>
 
-    <h4 class="section-title" data-i18n="obstacleContext">Obstacle (context)</h4>
+    <details class="fold"><summary data-i18n="obstacleContext">Obstacle (context)</summary>
     <div class="hint" id="obCtxHint" data-i18n="obstacleContextHint">No obstacle selected → these settings will be used when adding a new obstacle.</div>
     <div class="row">
       <label id="lblRadius" data-i18n="radiusDefault">Radius (default)</label>
@@ -162,7 +155,8 @@
       <span class="unit">Np/m</span>
     </div>
 
-    <h4 class="section-title" data-i18n="loraParams">LoRa Parameters (global)</h4>
+    </details>
+    <details class="fold"><summary data-i18n="loraParams">LoRa Parameters (global)</summary>
     <div class="row">
       <label data-i18n="propModel">Propagation model</label>
       <select id="propModelInput">
@@ -246,6 +240,7 @@
     </div>
     <div class="small hint" data-i18n="loraHint">These parameters adjust range and sensitivity. Visual wave radius follows realistic range when enabled.</div>
 
+    </details>
     <h4 class="section-title" data-i18n="selection">Selection</h4>
     <div id="noSelection" class="hint" data-i18n="noSelection">— Click a hive, relay, server, or obstacle to select —</div>
 
@@ -363,7 +358,7 @@
       <button id="resetBtn" class="secondary" data-i18n="resetAll">Reset all</button>
     </div>
 
-    <h4 class="section-title" data-i18n="stats">Stats</h4>
+    <details class="fold"><summary data-i18n="stats">Stats</summary>
     <div class="btnbar">
       <button id="resetStatsBtn" class="ghost" data-i18n="resetStats">Reset stats</button>
       <button id="copyShareUrlBtn" class="warn" data-i18n="copyShareLink">Copy share link</button>
@@ -379,6 +374,7 @@
 
     <h4 class="section-title" data-i18n="state">State</h4>
     <pre id="state"></pre>
+    </details>
 
     <div class="accordion" id="impExpAcc" style="margin-top:10px;">
       <div id="accHeader" class="accordion-header">
@@ -418,15 +414,9 @@
         <span class="chev">▶</span>
       </div>
       <div id="geoBody" class="accordion-body">
-        <div class="row">
-          <label data-i18n="originLat">Origin lat</label><input id="geoLat" type="number" value="48.8566" step="0.0001">
-        </div>
-        <div class="row">
-          <label data-i18n="originLon">Origin lon</label><input id="geoLon" type="number" value="2.3522" step="0.0001">
-        </div>
-        <div class="row">
-          <label data-i18n="metersPerPx">Meters per pixel</label><input id="geoMPP" type="number" value="2" step="0.1">
-        </div>
+        <input id="geoLat" type="hidden" value="48.8566">
+        <input id="geoLon" type="hidden" value="2.3522">
+        <input id="geoMPP" type="hidden" value="2">
         <div class="row">
           <label data-i18n="geoOptimize">Optimize large files</label>
           <input id="geoOptimize" type="checkbox" checked>
@@ -495,6 +485,7 @@
         <button id="profileCloseBtn" type="button" class="icon-btn" aria-label="Close">✕</button>
       </div>
       <canvas id="profileCanvas" width="340" height="135"></canvas>
+      <div id="profileLegend" class="small hint" style="font-size:11px;line-height:1.35;"></div>
     </div>
 
     <div id="mapAttribution" class="map-attribution" style="display:none;"></div>
@@ -507,11 +498,11 @@
     <div id="hintOverlay" data-i18n="hintOverlay">Space / right / middle click: pan — Wheel: zoom</div>
   </main>
 
-  <script>window.APP_VERSION = "1.6.6";</script>
-  <script src="i18n.js?v=1.6.6"></script>
-  <script src="physics.js?v=1.6.6"></script>
-  <script src="spatial-index.js?v=1.6.6"></script>
-  <script src="map-data.js?v=1.6.6"></script>
-  <script src="app.js?v=1.6.6"></script>
+  <script>window.APP_VERSION = "1.7.0";</script>
+  <script src="i18n.js?v=1.7.0"></script>
+  <script src="physics.js?v=1.7.0"></script>
+  <script src="spatial-index.js?v=1.7.0"></script>
+  <script src="map-data.js?v=1.7.0"></script>
+  <script src="app.js?v=1.7.0"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-const APP_VERSION = window.APP_VERSION || "1.6.6";
+const APP_VERSION = window.APP_VERSION || "1.7.0";
 
 const P = window.LoRaPhysics;
 const {
@@ -122,11 +122,9 @@ const importDemFile = document.getElementById("importDemFile");
 const osmIncludeBuildingsChk = document.getElementById("osmIncludeBuildingsChk");
 const showHillshadeChk = document.getElementById("showHillshadeChk");
 const use3dObstaclesChk = document.getElementById("use3dObstaclesChk");
-const demoRidgeBtn = document.getElementById("demoRidgeBtn");
-const demoValleyBtn = document.getElementById("demoValleyBtn");
 const clearTerrainBtn = document.getElementById("clearTerrainBtn");
-const suggestRelayBtn = document.getElementById("suggestRelayBtn");
-const clearSuggestBtn = document.getElementById("clearSuggestBtn");
+const clearObstaclesBtn = document.getElementById("clearObstaclesBtn");
+const showObstaclesChk = document.getElementById("showObstaclesChk");
 const mapStatus = document.getElementById("mapStatus");
 
 // Context & Selection Panels
@@ -272,6 +270,7 @@ let path2DCache = new Map(); // World-space Path2D cache keyed by polygon obstac
 // Coverage & Hillshade offscreen canvases
 const covCanvas = document.createElement('canvas');
 const covCtx = covCanvas.getContext('2d');
+let showObstacles = true;
 let covBounds = null;
 let coverageDirty = true;
 let coverageRefineTimer = null;
@@ -474,20 +473,20 @@ function formatNodeLinkInfo(node) {
 function updateNetworkHealthPill() {
   if (!networkHealthPill || !networkAnalysis) return;
   const s = networkAnalysis.summary;
+  const fr = currentLang === 'fr';
   if (s.totalHives === 0 && s.totalRelays === 0) {
-    networkHealthPill.textContent = '🟢 0/0';
+    networkHealthPill.textContent = fr ? 'Aucune ruche' : 'No hives';
+    networkHealthPill.title = '';
     return;
   }
-  const parts = [`🟢 ${s.reliableHives}/${s.totalHives}`];
-  if (s.marginalHives > 0) parts.push(`🟡 ${s.marginalHives}`);
-  if (s.offlineHives > 0) parts.push(`🔴 ${s.offlineHives}`);
-  if (s.offlineRelays > 0) {
-    const rWord = currentLang === 'fr'
-      ? (s.offlineRelays > 1 ? 'relais off' : 'relais off')
-      : (s.offlineRelays > 1 ? 'relays off' : 'relay off');
-    parts.push(`⚠️ ${s.offlineRelays} ${rWord}`);
-  }
+  const parts = [`🟢 ${s.reliableHives}/${s.totalHives} ${fr ? 'fiables' : 'reliable'}`];
+  if (s.marginalHives > 0) parts.push(`🟡 ${s.marginalHives} ${fr ? 'limite' : 'marginal'}`);
+  if (s.offlineHives > 0) parts.push(`🔴 ${s.offlineHives} ${fr ? 'hors ligne' : 'offline'}`);
+  if (s.offlineRelays > 0) parts.push(`⚠️ ${s.offlineRelays} ${fr ? 'relais hors ligne' : (s.offlineRelays > 1 ? 'relays offline' : 'relay offline')}`);
   networkHealthPill.textContent = parts.join(' · ');
+  networkHealthPill.title = fr
+    ? '🟢 fiable : marge de liaison ≥ marge de fading · 🟡 limite : liaison possible mais marge faible · 🔴 hors ligne : aucune liaison vers le serveur'
+    : '🟢 reliable: link margin ≥ fade margin · 🟡 marginal: link works but thin margin · 🔴 offline: no path to the server';
 }
 
 function recomputeNetwork() {
@@ -570,6 +569,11 @@ function drawElevationProfile(tx, rx, titleLabel) {
       : '';
     profileSummary.textContent = `${(prof.dMeters / 1000).toFixed(2)} km · ${marginTxt} · ${statusTxt}${reliefTxt}`;
   }
+
+  const legendEl = document.getElementById('profileLegend');
+  if (legendEl) legendEl.innerHTML = isFr
+    ? '<b>Coupe du terrain entre les deux points.</b> Gris = sol · tirets = ligne de vue directe · zone colorée = zone de Fresnel (volume que le signal utilise ; verte = dégagée, orange = frôlée, rouge = ligne de vue coupée par le relief) · ▲ = obstacle principal · axe X = distance, axe Y = altitude.'
+    : '<b>Terrain cross-section between the two points.</b> Grey = ground · dashed = direct line of sight · coloured band = Fresnel zone (volume the signal needs; green = clear, orange = grazed, red = line of sight blocked) · ▲ = main obstruction · X = distance, Y = altitude.';
 
   const padL = 36, padR = 10, padT = 12, padB = 18;
   const plotW = Math.max(10, cssW - padL - padR);
@@ -737,17 +741,25 @@ function updateCoverageCanvas(isCoarse = false) {
   if (!showCoverage) return;
   if (networkDirty) recomputeNetwork();
 
-  const cols = isCoarse ? (currentTerrain ? 40 : 52) : (currentTerrain ? 76 : 96);
-  const rows = isCoarse ? (currentTerrain ? 28 : 36) : (currentTerrain ? 52 : 64);
+  const targetCols = isCoarse ? (currentTerrain ? 40 : 52) : (currentTerrain ? 76 : 96);
+  const vp = getViewport();
+  // Sample on a world-anchored lattice (cell size snapped to a power of two) so that a given
+  // ground point always gets the same value, whatever the pan offset: moving the map no longer
+  // changes the coverage, it only reveals more of it.
+  const cell = Math.pow(2, Math.round(Math.log2(Math.max(1e-6, (vp.maxX - vp.minX) / targetCols))));
+  const gMinX = Math.floor(vp.minX / cell) * cell;
+  const gMinY = Math.floor(vp.minY / cell) * cell;
+  const cols = Math.max(1, Math.min(400, Math.ceil((vp.maxX - gMinX) / cell)));
+  const rows = Math.max(1, Math.min(400, Math.ceil((vp.maxY - gMinY) / cell)));
   if (covCanvas.width !== cols || covCanvas.height !== rows) {
     covCanvas.width = cols;
     covCanvas.height = rows;
   }
-
-  const vp = getViewport();
-  covBounds = { minX: vp.minX, minY: vp.minY, maxX: vp.maxX, maxY: vp.maxY };
-  const spanX = Math.max(1, vp.maxX - vp.minX);
-  const spanY = Math.max(1, vp.maxY - vp.minY);
+  covBounds = { minX: gMinX, minY: gMinY, maxX: gMinX + cols * cell, maxY: gMinY + rows * cell };
+  // Outside the loaded relief we have no ground data: don't claim any coverage there.
+  const lim = currentTerrain
+    ? { minX: currentTerrain.minX, minY: currentTerrain.minY, maxX: currentTerrain.maxX, maxY: currentTerrain.maxY }
+    : null;
   const baseRf = getRfParams();
   const rf = currentTerrain
     ? { ...baseRf, terrainSamples: isCoarse ? 16 : 26 }
@@ -795,9 +807,10 @@ function updateCoverageCanvas(isCoarse = false) {
   const data = img.data;
 
   for (let row = 0; row < rows; row++) {
-    const wy = vp.minY + ((row + 0.5) / rows) * spanY;
+    const wy = gMinY + (row + 0.5) * cell;
     for (let col = 0; col < cols; col++) {
-      const wx = vp.minX + ((col + 0.5) / cols) * spanX;
+      const wx = gMinX + (col + 0.5) * cell;
+      if (lim && (wx < lim.minX || wx > lim.maxX || wy < lim.minY || wy > lim.maxY)) continue;
       probe.x = wx;
       probe.y = wy;
 
@@ -1131,7 +1144,8 @@ function addObstaclesBatch(batch) {
           heightM,
           bounds,
           material: mat,
-          k: absorption
+          k: absorption,
+          locked: true
         };
 
         obstacles.push(no);
@@ -1829,7 +1843,7 @@ function drawStatic() {
 
   // Obstacles (BVH viewport culling + world-space Path2D cache)
   const viewport = getViewport();
-  const visibleObstacles = spatialIndex.query(viewport);
+  const visibleObstacles = showObstacles ? spatialIndex.query(viewport) : [];
   const labelFontPx = 12;
 
   for (const ob of visibleObstacles) {
@@ -2528,7 +2542,6 @@ canvas.addEventListener('pointerdown', e => {
       if (Math.hypot(m.x - sr.x, m.y - sr.y) < R * 1.4) {
         const created = createRelayAt(sr.x, sr.y);
         suggestedRelays = [];
-        if (clearSuggestBtn) clearSuggestBtn.style.display = 'none';
         const msg = currentLang === 'fr'
           ? `${created.id} posé sur ★${i + 1} (alt ${sr.groundM.toFixed(0)} m)`
           : `${created.id} placed at ★${i + 1} (${sr.groundM.toFixed(0)} m ASL)`;
@@ -2569,11 +2582,17 @@ canvas.addEventListener('pointerdown', e => {
     }
   }
 
-  if (!forceNode) {
+  if (!forceNode && showObstacles) {
     for (let i = obstacles.length - 1; i >= 0; i--) {
       const ob = obstacles[i];
       if (obstacleContainsPoint(ob, m.x, m.y)) {
         setSelected({ type: 'obstacle', ref: ob });
+        if (ob.locked) {
+          // Imported (OSM / GeoJSON) obstacles are fixed to their real-world location.
+          currentDrag = null;
+          downInfo = null;
+          return;
+        }
         if (ob.type === 'polygon') {
           const b = ob.bounds || getPolygonBounds(ob.points);
           const centerX = (b.minX + b.maxX) / 2;
@@ -3226,7 +3245,6 @@ function resetBoard() {
   waves = [];
   pendingRelays = [];
   suggestedRelays = [];
-  if (clearSuggestBtn) clearSuggestBtn.style.display = 'none';
   spatialIndex.clear();
   path2DCache.clear();
   serverSeen.clear();
@@ -3545,7 +3563,6 @@ function loadState(obj, opts) {
   }
 
   suggestedRelays = [];
-  if (clearSuggestBtn) clearSuggestBtn.style.display = 'none';
   if (obj.terrain) {
     currentTerrain = deserializeTerrainCompact(obj.terrain);
     if (currentTerrain && renderHillshadeCanvas) {
@@ -4171,7 +4188,6 @@ function syncGeoInputsFromRef() {
 function applyNewTerrain(terrainObj, opts = {}) {
   currentTerrain = terrainObj;
   suggestedRelays = [];
-  if (clearSuggestBtn) clearSuggestBtn.style.display = 'none';
   if (currentTerrain && renderHillshadeCanvas) {
     renderHillshadeCanvas(currentTerrain, hillshadeCanvas, metersPerPixel);
   }
@@ -4523,34 +4539,31 @@ if (importDemBtn && importDemFile) {
   });
 }
 
-function loadDemoTerrainPreset(preset) {
-  metersPerPixel = 15;
-  mppInput.value = 15;
-  if (geoMPP) geoMPP.value = 15;
-  server.x = 0;
-  server.y = 0;
-  geoRef.showHillshade = true;
-  if (showHillshadeChk) showHillshadeChk.checked = true;
-
-  const t = generateSyntheticTerrain({ minX: -400, minY: -400, maxX: 400, maxY: 400 }, preset, 42);
-  applyNewTerrain(t, { fit: true });
-
-  const label = preset === 'valley'
-    ? (currentLang === 'fr' ? 'Démo Vallée' : 'Demo Valley')
-    : (currentLang === 'fr' ? 'Démo Colline' : 'Demo Hill');
-  const msg = `${label}: ${t.minElev.toFixed(0)}–${t.maxElev.toFixed(0)} m (12×12 km @ 15 m/px)`;
-  setMapStatus(msg);
-  log(msg);
+if (showObstaclesChk) {
+  showObstaclesChk.addEventListener('change', () => {
+    showObstacles = showObstaclesChk.checked;
+    stateDirty = true;
+  });
 }
 
-if (demoRidgeBtn) demoRidgeBtn.addEventListener('click', () => loadDemoTerrainPreset('ridge'));
-if (demoValleyBtn) demoValleyBtn.addEventListener('click', () => loadDemoTerrainPreset('valley'));
+if (clearObstaclesBtn) {
+  clearObstaclesBtn.addEventListener('click', () => {
+    const n = obstacles.length;
+    obstacles = [];
+    spatialIndex.clear();
+    path2DCache.clear();
+    setSelected(null);
+    invalidateRf(true);
+    recomputeNetwork();
+    stateDirty = true;
+    setMapStatus(currentLang === 'fr' ? `${n} obstacles effacés.` : `${n} obstacles cleared.`);
+  });
+}
 
 if (clearTerrainBtn) {
   clearTerrainBtn.addEventListener('click', () => {
     currentTerrain = null;
     suggestedRelays = [];
-    if (clearSuggestBtn) clearSuggestBtn.style.display = 'none';
     hillshadeCanvas.width = 0;
     hillshadeCanvas.height = 0;
     invalidateRf(true);
@@ -4559,47 +4572,6 @@ if (clearTerrainBtn) {
     updateElevationProfile();
     if (selected) setSelected(selected);
     setMapStatus(currentLang === 'fr' ? 'Relief effacé (Terre lisse).' : 'Relief cleared (smooth Earth).');
-  });
-}
-
-if (suggestRelayBtn) {
-  suggestRelayBtn.addEventListener('click', () => {
-    const bounds = currentTerrain
-      ? { minX: currentTerrain.minX, minY: currentTerrain.minY, maxX: currentTerrain.maxX, maxY: currentTerrain.maxY }
-      : getWorldBounds(true);
-    const picks = suggestRelayPositions(
-      server,
-      relays,
-      hives,
-      (x0, y0, x1, y1) => spatialIndex.querySegment(x0, y0, x1, y1),
-      bounds,
-      getRfParams(),
-      3
-    );
-    suggestedRelays = picks;
-    if (clearSuggestBtn) clearSuggestBtn.style.display = picks.length > 0 ? '' : 'none';
-    stateDirty = true;
-
-    if (picks.length === 0) {
-      setMapStatus(currentLang === 'fr'
-        ? 'Aucun point relais valide trouvé depuis la passerelle.'
-        : 'No reachable relay spot found from gateway.', true);
-    } else {
-      const top = picks[0];
-      const msg = currentLang === 'fr'
-        ? `${picks.length} spot(s) ★ trouvés · Meilleur: alt ${top.groundM.toFixed(0)} m, +${top.newlyReliableCount} ruches fiables (cliquer ★ pour poser)`
-        : `${picks.length} ★ spot(s) found · Best: ${top.groundM.toFixed(0)} m ASL, +${top.newlyReliableCount} reliable hives (click ★ to place)`;
-      setMapStatus(msg);
-      log(msg);
-    }
-  });
-}
-
-if (clearSuggestBtn) {
-  clearSuggestBtn.addEventListener('click', () => {
-    suggestedRelays = [];
-    clearSuggestBtn.style.display = 'none';
-    stateDirty = true;
   });
 }
 
