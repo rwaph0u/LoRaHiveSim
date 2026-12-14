@@ -1,6 +1,61 @@
-const APP_VERSION = window.APP_VERSION || "1.3.2";
+const APP_VERSION = window.APP_VERSION || "1.6.4";
+
+const P = window.LoRaPhysics;
+const {
+  NEPER_TO_DB,
+  TWO_PI,
+  MATERIALS,
+  PROPAGATION_MODELS,
+  clamp,
+  isNum,
+  getMaterialAlpha,
+  getMaterialRgb,
+  getMaterialDefaultHeight,
+  getObstacleAlpha,
+  mapGeoFeatureToMaterial,
+  parseObstacleHeightM,
+  loraSensitivityDbm,
+  radioHorizonMeters,
+  fresnelRadiusMeters,
+  calcLinkRangeMeters,
+  gaussianSample,
+  loraTimeOnAirMs,
+  waveEaseProgress,
+  angleFromPoint,
+  sectorIndexFromAngle,
+  sectorRange,
+  getPolygonBounds,
+  obstacleContainsPoint,
+  obstacleAngularSpan,
+  rayObstaclePathLength,
+  sampleTerrainElevation,
+  computeTerrainProfile,
+  evaluateLink,
+  analyzeNetwork,
+  generateSyntheticTerrain,
+  suggestRelayPositions,
+  llToXY,
+  xyToLL,
+  latLonToTile,
+  tileToLatLon,
+  cleanPolygonRing,
+  polygonAreaXY
+} = P;
+
+const MapData = window.LoRaMapData || {};
+const {
+  BASEMAP_LAYERS = {},
+  TileCache,
+  parseLatLonString,
+  searchPlace,
+  loadTerrariumTerrain,
+  parseEsriAsciiGrid,
+  renderHillshadeCanvas,
+  fetchOverpassObstacles
+} = MapData;
 
 // --- DOM ---
+const playground = document.getElementById("playground");
 const canvas = document.getElementById("simCanvas");
 const ctx = canvas.getContext("2d");
 const logs = document.getElementById("logs");
@@ -9,13 +64,38 @@ const statePre = document.getElementById("state");
 const statsPre = document.getElementById("statsPre");
 const minimap = document.getElementById("minimap");
 const mctx = minimap.getContext("2d");
+const minimapWrap = document.getElementById("minimapWrap");
 
-// i18n
-const langSelect = document.getElementById("langSelect");
-let currentLang = detectDefaultLang();
-langSelect.value = currentLang;
-applyI18n(currentLang);
-langSelect.addEventListener("change", () => { currentLang = langSelect.value; applyI18n(currentLang); });
+// Drawer & Mobile HUD
+const drawerBackdrop = document.getElementById("drawerBackdrop");
+const drawerToggleBtn = document.getElementById("drawerToggleBtn");
+const drawerCloseBtn = document.getElementById("drawerCloseBtn");
+const quickAddHiveBtn = document.getElementById("quickAddHiveBtn");
+const quickAddRelayBtn = document.getElementById("quickAddRelayBtn");
+const quickAddObsBtn = document.getElementById("quickAddObsBtn");
+const coverageToggleBtn = document.getElementById("coverageToggleBtn");
+const quickFocusBtn = document.getElementById("quickFocusBtn");
+const quickMeasureBtn = document.getElementById("quickMeasureBtn");
+const minimapToggleBtn = document.getElementById("minimapToggleBtn");
+const networkHealthPill = document.getElementById("networkHealthPill");
+const placeModeBanner = document.getElementById("placeModeBanner");
+const placeModeText = document.getElementById("placeModeText");
+const cancelPlaceBtn = document.getElementById("cancelPlaceBtn");
+const canvasMeasurePill = document.getElementById("canvasMeasurePill");
+const zoomInBtn = document.getElementById("zoomInBtn");
+const zoomOutBtn = document.getElementById("zoomOutBtn");
+const selectionQuickBar = document.getElementById("selectionQuickBar");
+const selQuickLabel = document.getElementById("selQuickLabel");
+const selQuickSendBtn = document.getElementById("selQuickSendBtn");
+const selQuickProfileBtn = document.getElementById("selQuickProfileBtn");
+const selQuickEditBtn = document.getElementById("selQuickEditBtn");
+const selQuickDeleteBtn = document.getElementById("selQuickDeleteBtn");
+const elevationProfilePanel = document.getElementById("elevationProfilePanel");
+const profileTitle = document.getElementById("profileTitle");
+const profileSummary = document.getElementById("profileSummary");
+const profileCloseBtn = document.getElementById("profileCloseBtn");
+const profileCanvas = document.getElementById("profileCanvas");
+const mapAttribution = document.getElementById("mapAttribution");
 
 // Buttons
 const focusServerBtn = document.getElementById("focusServerBtn");
@@ -24,22 +104,80 @@ const measurePanel = document.getElementById("measurePanel");
 const measureResult = document.getElementById("measureResult");
 const measureClearBtn = document.getElementById("measureClearBtn");
 
-// Panels
+// Map & Terrain (Relief)
+const mapTerrainHeader = document.getElementById("mapTerrainHeader");
+const mapTerrainBody = document.getElementById("mapTerrainBody");
+const mapSearchInput = document.getElementById("mapSearchInput");
+const mapSearchBtn = document.getElementById("mapSearchBtn");
+const mapSearchResults = document.getElementById("mapSearchResults");
+const mapLatInput = document.getElementById("mapLatInput");
+const mapLonInput = document.getElementById("mapLonInput");
+const mapRadiusSelect = document.getElementById("mapRadiusSelect");
+const basemapSelect = document.getElementById("basemapSelect");
+const basemapOpacity = document.getElementById("basemapOpacity");
+const loadRealTerrainBtn = document.getElementById("loadRealTerrainBtn");
+const loadOsmObstaclesBtn = document.getElementById("loadOsmObstaclesBtn");
+const importDemBtn = document.getElementById("importDemBtn");
+const importDemFile = document.getElementById("importDemFile");
+const osmIncludeBuildingsChk = document.getElementById("osmIncludeBuildingsChk");
+const showHillshadeChk = document.getElementById("showHillshadeChk");
+const use3dObstaclesChk = document.getElementById("use3dObstaclesChk");
+const demoRidgeBtn = document.getElementById("demoRidgeBtn");
+const demoValleyBtn = document.getElementById("demoValleyBtn");
+const clearTerrainBtn = document.getElementById("clearTerrainBtn");
+const suggestRelayBtn = document.getElementById("suggestRelayBtn");
+const clearSuggestBtn = document.getElementById("clearSuggestBtn");
+const mapStatus = document.getElementById("mapStatus");
+
+// Context & Selection Panels
 const obCtxHint = document.getElementById("obCtxHint");
 const lblRadius = document.getElementById("lblRadius");
+const lblHeight = document.getElementById("lblHeight");
+const lblMaterial = document.getElementById("lblMaterial");
 const lblLoss = document.getElementById("lblAbsorption");
 const obsRadiusInput = document.getElementById("obsRadius");
 const obsRadiusNum   = document.getElementById("obsRadiusNum");
+const obsHeightInput = document.getElementById("obsHeight");
 const obsLossInput   = document.getElementById("obsAbsorption");
 const obsLossNum     = document.getElementById("obsAbsorptionNum");
 const obsMaterial    = document.getElementById("obsMaterial");
-const selObsMaterial = document.getElementById("selObsMaterial");
 
 const noSelection = document.getElementById("noSelection");
 const selHivePanel = document.getElementById("selHivePanel");
 const selHiveId = document.getElementById("selHiveId");
+const selHiveAlt = document.getElementById("selHiveAlt");
+const selHiveHeight = document.getElementById("selHiveHeight");
+const selHiveGain = document.getElementById("selHiveGain");
+const selHiveTxDbm = document.getElementById("selHiveTxDbm");
+const selHiveCanRelay = document.getElementById("selHiveCanRelay");
+const selHiveLinkInfo = document.getElementById("selHiveLinkInfo");
 const txPower = document.getElementById("txPower");
 const txPowerNum = document.getElementById("txPowerNum");
+
+const selRelayPanel = document.getElementById("selRelayPanel");
+const selRelayId = document.getElementById("selRelayId");
+const selRelayAlt = document.getElementById("selRelayAlt");
+const selRelayHeight = document.getElementById("selRelayHeight");
+const selRelayGain = document.getElementById("selRelayGain");
+const selRelayTxDbm = document.getElementById("selRelayTxDbm");
+const selRelayLinkInfo = document.getElementById("selRelayLinkInfo");
+
+const selServerPanel = document.getElementById("selServerPanel");
+const selServerId = document.getElementById("selServerId");
+const selServerAlt = document.getElementById("selServerAlt");
+const selServerHeight = document.getElementById("selServerHeight");
+const selServerGain = document.getElementById("selServerGain");
+const selServerTxDbm = document.getElementById("selServerTxDbm");
+
+const selObstaclePanel = document.getElementById("selObstaclePanel");
+const selObstacleId = document.getElementById("selObstacleId");
+const selObstacleRadiusRow = document.getElementById("selObstacleRadiusRow");
+const selObsRadius = document.getElementById("selObsRadius");
+const selObsRadiusNum = document.getElementById("selObsRadiusNum");
+const selObsHeight = document.getElementById("selObsHeight");
+const selObsMaterial = document.getElementById("selObsMaterial");
+const selObsAbsorption = document.getElementById("selObsAbsorption");
+const selObsAbsorptionNum = document.getElementById("selObsAbsorptionNum");
 
 const deleteBtn = document.getElementById("deleteBtn");
 const resetBtn = document.getElementById("resetBtn");
@@ -47,7 +185,8 @@ const resetStatsBtn = document.getElementById("resetStatsBtn");
 const copyShareUrlBtn = document.getElementById("copyShareUrlBtn");
 const loadFromUrlBtn = document.getElementById("loadFromUrlBtn");
 
-// LoRa params — European defaults
+// LoRa & Propagation params
+const propModelInput = document.getElementById("propModelInput");
 const sfInput = document.getElementById("sfInput");
 const bwInput = document.getElementById("bwInput");
 const crInput = document.getElementById("crInput");
@@ -55,6 +194,11 @@ const mppInput = document.getElementById("mppInput");
 const realisticChk = document.getElementById("realisticChk");
 const freqInput = document.getElementById("freqInput");
 const txDbmInput = document.getElementById("txDbmInput");
+const fadeMarginInput = document.getElementById("fadeMarginInput");
+const showLinksChk = document.getElementById("showLinksChk");
+const showCoverageChk = document.getElementById("showCoverageChk");
+const shadowFadingChk = document.getElementById("shadowFadingChk");
+const dutyCycleChk = document.getElementById("dutyCycleChk");
 
 // Import/Export
 const accHeader = document.getElementById("accHeader");
@@ -82,718 +226,1414 @@ const geoProgressText = document.getElementById("geoProgressText");
 const geoJsonArea = document.getElementById("geoJsonArea");
 const loadGeoBtn = document.getElementById("loadGeoBtn");
 
-// v1.3.0 Controls
+// Model toggles
 const cumulativeChk = document.getElementById("cumulativeChk");
 const maxAttenuationInput = document.getElementById("maxAttenuationInput");
-
-// v1.3.1 Controls  
 const debugAngleChk = document.getElementById("debugAngleChk");
 
-// Palette drag
-document.querySelector('.rucherItem').addEventListener('dragstart', startDrag);
-document.querySelector('.obstacleItem').addEventListener('dragstart', startDrag);
+// Palette drag + click/tap to place
+const paletteHiveItem = document.querySelector('.rucherItem');
+const paletteRelayItem = document.querySelector('.relayItem');
+const paletteObsItem = document.querySelector('.obstacleItem');
+if (paletteHiveItem) {
+  paletteHiveItem.addEventListener('dragstart', startDrag);
+  paletteHiveItem.addEventListener('click', () => setPlaceMode(placeMode === 'hive' ? null : 'hive'));
+}
+if (paletteRelayItem) {
+  paletteRelayItem.addEventListener('dragstart', startDrag);
+  paletteRelayItem.addEventListener('click', () => setPlaceMode(placeMode === 'relay' ? null : 'relay'));
+}
+if (paletteObsItem) {
+  paletteObsItem.addEventListener('dragstart', startDrag);
+  paletteObsItem.addEventListener('click', () => setPlaceMode(placeMode === 'obstacle' ? null : 'obstacle'));
+}
 
 // --- Model ---
 let hives = [];
-let obstacles = []; // {id,x,y,radius,loss} for circles OR {id,type:'polygon',points:[{x,y}...],loss,bounds:{minX,minY,maxX,maxY}} for polygons
-const server = { x: 450, y: 280, id: "Central Server", txPowerDbm: 14 };
-
-// --- Performance Optimization ---
-let spatialIndex = new SpatialIndex();
-let geoWorker = null;
-let path2DCache = new Map(); // Cache for Path2D objects
-
-// Visual engine
-let waveSpeed = 3;
-let attenuation = 0.005;
-let baseRange = 340;       // used only when realistic visual OFF
-let baseRxThresh = 0.08;   // used only when realistic visual OFF
-
-// Wave acceleration constants
-const WAVE_DURATION_MS = 10000; // 10 seconds to reach max radius
-const WAVE_ACCELERATION_FACTOR = 3.5; // Controls the acceleration curve (higher = slower start)
-let lora = { sf: 7, bw: 125, cr: 5 };  // European defaults
-let maxRetrans = 2;
-
-// Radio/scale
-let metersPerPixel = 2; // Demo default value
-let fMHz = 868;
-let txDbmDefault = 10;  // More realistic power for battery devices
-let realistic = true;   // enabled by default
-
-const SECTORS = 72;
-const TWO_PI = Math.PI * 2;
-const SECTOR_RAD = TWO_PI/SECTORS;
-
-// --- v1.3.1 Standardized angle helpers ---
-/** Return angle in [0, 2π) from the wave center toward (x,y). */
-function angleFromWaveTo(x, y, wave) {
-  const theta = Math.atan2(y - wave.y, x - wave.x);  // vector: wave → (x,y)
-  return (theta + TWO_PI) % TWO_PI;                  // normalize
-}
-
-/** Bucket a normalized angle to a sector index using floor (not round). */
-function sectorIndexFromAngle(theta, SECTORS) {
-  return Math.floor(theta * SECTORS / TWO_PI) % SECTORS;
-}
-
-/** v1.3.3: Interpolate alpha between adjacent sectors for smoother RX at boundaries */
-function interpolateSectorAlpha(theta, alphaArray, SECTORS) {
-  const sFloat = theta * SECTORS / TWO_PI;
-  const s0 = Math.floor(sFloat) % SECTORS;
-  const s1 = (s0 + 1) % SECTORS;
-  const t = sFloat - Math.floor(sFloat); // fractional part [0,1)
-  return (1 - t) * alphaArray[s0] + t * alphaArray[s1];
-}
-
-// --- Material system for realistic obstacle attenuation (v1.3.2 Calibrated EU868) ---
-const MATERIALS = {
-  'brick': { alpha: 0.35, color: '#964B00', name: '🧱 Brick', loss_db: 3.0 },
-  'concrete': { alpha: 0.70, color: '#505050', name: '🏢 Concrete', loss_db: 6.1 },
-  'forest': { alpha: 0.20, color: '#007800', name: '🌲 Forest', loss_db: 1.7 },
-  'field': { alpha: 0.00001, color: '#B4FF78', name: '🌾 Field', loss_db: 0.0001 },
-  'water': { alpha: 1.00, color: '#0064FF', name: '💧 Water', loss_db: 8.7 },
-  'rock': { alpha: 1.2, color: '#787878', name: '🪨 Rock', loss_db: 10.4 },
-  'urban_mix': { alpha: 0.6, color: '#C8C8C8', name: '🏘️ Urban', loss_db: 5.2 },
-  'metal': { alpha: 1.20, color: '#9696B4', name: '🔩 Metal', loss_db: 10.4 },
-  'wood': { alpha: 0.30, color: '#8B4513', name: '🌳 Wood', loss_db: 2.6 },
-  'sand': { alpha: 0.1, color: '#F4A460', name: '🏖️ Sand', loss_db: 0.9 },
-  'default': { alpha: 0.25, color: '#C8C8C8', name: '❓ Default', loss_db: 2.2 }
+let relays = [];
+let obstacles = []; // {id,type:'circle',x,y,radius,heightM,material,k,absorption,loss} OR {id,type:'polygon',points,bounds,heightM,material,k,absorption,loss}
+const server = {
+  x: 450,
+  y: 280,
+  id: "Central Server",
+  role: 'server',
+  txPowerDbm: 14,
+  heightM: 10,
+  antennaGainDbi: 5,
+  canRelay: true,
+  dutyBlockedUntil: 0
 };
 
-// Constants for realistic attenuation model (v1.3.2)
-let MAX_OBSTACLE_DB = 35;   // cap per sector for visual clarity (v1.3.2 recommended)
-let ALPHA_MIN = 0.08;       // minimum alpha floor for visibility (v1.3.2)
-let useCumulativeAttenuation = true;  // Toggle for v1.3.0 model
+// --- Performance Optimization ---
+let spatialIndex = new SpatialIndex(); // Stores obstacles ONLY
+let geoWorker = null;
+let path2DCache = new Map(); // World-space Path2D cache keyed by polygon obstacle id
 
-function getMaterialAlpha(material) {
-  return MATERIALS[material]?.alpha || 0.6; // Default alpha if material not found (brick)
+// Coverage & Hillshade offscreen canvases
+const covCanvas = document.createElement('canvas');
+const covCtx = covCanvas.getContext('2d');
+let covBounds = null;
+let coverageDirty = true;
+let coverageRefineTimer = null;
+
+// Terrain, Basemap & Relay Advisor State
+let currentTerrain = null;
+const hillshadeCanvas = document.createElement('canvas');
+let suggestedRelays = [];
+let profileDismissed = false;
+let geoRef = {
+  enabled: false,
+  originLat: 45.8326,
+  originLon: 6.8652,
+  radiusKm: 5,
+  placeName: '',
+  basemap: 'none',
+  basemapOpacity: 0.72,
+  showHillshade: true
+};
+const tileCache = TileCache ? new TileCache(220, null) : null;
+
+// Network graph analysis
+let networkDirty = true;
+let networkAnalysis = null;
+
+// Visual / legacy engine
+let waveSpeed = 3;
+let attenuation = 0.005;
+let baseRange = 340;
+let baseRxThresh = 0.08;
+
+// Wave timing & LoRa parameters
+const WAVE_DURATION_MS = 10000;
+let lora = { sf: 7, bw: 125, cr: 5 };
+let maxRetrans = 2;
+
+// Radio / propagation / planning parameters
+let metersPerPixel = 2;
+let fMHz = 868;
+let txDbmDefault = 14;
+let realistic = true;
+let propagationModel = 'two_ray';
+let fadeMarginDb = 10;
+let showLinks = true;
+let showCoverage = false;
+let shadowFading = false;
+let enforceDutyCycle = false;
+let use3dObstacles = true;
+
+const SECTORS = 72;
+const SECTOR_RAD = TWO_PI / SECTORS;
+const ALL_SECTORS = Array.from({ length: SECTORS }, (_, i) => i);
+const SECTOR_COS = new Float64Array(SECTORS);
+const SECTOR_SIN = new Float64Array(SECTORS);
+for (let s = 0; s < SECTORS; s++) {
+  const th = (s + 0.5) * SECTOR_RAD;
+  SECTOR_COS[s] = Math.cos(th);
+  SECTOR_SIN[s] = Math.sin(th);
 }
 
-function getMaterialColor(material) {
-  return MATERIALS[material]?.color || '#C8C8C8'; // Default color if material not found
-}
-
-// --- Realistic attenuation calculation functions (v1.3.0) ---
-function chordLengthCirclePx(obs, cx, cy, r) {
-  const dx = obs.x - cx, dy = obs.y - cy;
-  const d = Math.hypot(dx, dy);
-  const R = obs.radius;
-  if (d >= r + R || d <= Math.abs(r - R)) return 0;
-  const x = (d*d + R*R - r*r) / (2*d);
-  const h = Math.sqrt(Math.max(0, R*R - x*x));
-  return 2*h;
-}
-
-function estimateDeltaChordLengthPx(obs, cx, cy, r0, r1) {
-  const c1 = chordLengthCirclePx(obs, cx, cy, r1);
-  const c0 = chordLengthCirclePx(obs, cx, cy, r0);
-  return Math.max(0, c1 - c0);
-}
-
-/**
- * Returns a small neighborhood of sector indices affected by an obstacle.
- * span=2 touches s0-2..s0+2. Increase if obstacles are large or to smooth edges.
- * v1.3.1: Fixed 180° rotation bug by removing +Math.PI and using standardized helpers.
- */
-function sectorsHitByObstacle(obs, wave, span = 2) {
-  const theta = angleFromWaveTo(obs.x, obs.y, wave);        // ✅ wave → obstacle
-  const s0 = sectorIndexFromAngle(theta, SECTORS);          // ✅ floor-based bucketing
-  
-  // v1.3.1 Debug logging for angle validation
-  if (DEBUG_ANGLE) {
-    debug(`obs@(${obs.x.toFixed(1)},${obs.y.toFixed(1)}) θ=${(theta*180/Math.PI).toFixed(1)}° → s=${s0}`);
-  }
-  
-  const arr = [];
-  for (let i = -span; i <= span; i++) {
-    arr.push((s0 + i + SECTORS) % SECTORS);
-  }
-  return arr;
-}
-
-// --- GeoJSON to Material Mapping ---
-function mapGeoFeatureToMaterial(props) {
-  const materialMap = [
-    { key: "building", match: /industrial|warehouse|bunker/, material: "concrete", k: 0.8 },
-    { key: "building", match: /yes|house|residential|commercial/, material: "brick", k: 0.5 },
-    { key: "natural", match: /^wood$/, material: "wood", k: 0.35 },
-    { key: "landuse", match: /forest|scrub/, material: "forest", k: 0.2 },
-    { key: "landuse", match: /grass|meadow|pasture|farmland/, material: "field", k: 0.05 },
-    { key: "natural", match: /water|wetland|river|lake/, material: "water", k: 2.0 },
-    { key: "natural", match: /rock|mountain/, material: "rock", k: 1.2 },
-    { key: "landuse", match: /urban|residential/, material: "urban_mix", k: 0.6 },
-    { key: "landuse", match: /military/, material: "metal", k: 1.5 },
-    { key: "landuse", match: /cemetery|park/, material: "wood", k: 0.35 },
-    { key: "natural", match: /sand|beach/, material: "sand", k: 0.1 },
-  ];
-  
-  for (const m of materialMap) {
-    if (props[m.key] && m.match.test(props[m.key])) {
-      return { material: m.material, k: m.k };
-    }
-  }
-  return { material: "default", k: 0.25 };
-}
+let MAX_OBSTACLE_DB = 35;
+let ALPHA_MIN = 0.08;
+let useCumulativeAttenuation = true;
+let DEBUG_ANGLE = false;
 
 let waves = [];
+let pendingRelays = [];
 let seqCounter = 1;
 let obsCounter = 1;
+let hiveCounter = 1;
+let relayCounter = 1;
+
+function nextHiveId() {
+  let id;
+  do {
+    id = `Hive ${hiveCounter++}`;
+  } while (hives.some(h => h.id === id));
+  return id;
+}
+
+function nextRelayId() {
+  let id;
+  do {
+    id = `Relay ${relayCounter++}`;
+  } while (relays.some(r => r.id === id));
+  return id;
+}
 
 const camera = { x: 0, y: 0, scale: 1 };
-const minScale = 0.02, maxScale = 3; // allow bigger zoom-out for large realistic ranges
+const minScale = 0.01, maxScale = 3;
+let viewWidth = 1000, viewHeight = 640, viewDpr = 1;
+let hasInitializedViewport = false;
 
 let selected = null;
 let currentDrag = null;
 let panning = false;
 let spaceDown = false;
-let lastMouse = {x:0,y:0};
+let lastMouse = { x: 0, y: 0 };
 
 const serverSeen = new Set();
 
 const stats = {
   dataSent: 0, dataDelivered: 0, originAcked: 0,
   relaysData: 0, relaysAck: 0,
-  ttlDrops: 0, shadowDrops: 0, dupIgnored: 0,
-  deliveries: 0, totalHops: 0, latencySumMs: 0
+  ttlDrops: 0, shadowDrops: 0, collisionDrops: 0, dutyCycleDrops: 0, dupIgnored: 0,
+  deliveries: 0, totalHops: 0, latencySumMs: 0, radioRttSumMs: 0
 };
 const emittedAt = new Map();
 
 let stateDirty = true;
 let statsDirty = true;
 
-// Measure tool
+// Measure & Tap-to-place modes
 let measureMode = false;
 let measurePts = []; // [{x,y,label}], world coords
+let placeMode = null; // 'hive' | 'relay' | 'obstacle' | null
 
-// --- Utils ---
-function log(msg){ logs.textContent += msg + "\n"; logs.scrollTop = logs.scrollHeight; }
-function debug(msg){ debugLogs.textContent += msg + "\n"; debugLogs.scrollTop = debugLogs.scrollHeight; }
+// --- i18n ---
+const langSelect = document.getElementById("langSelect");
+let currentLang = detectDefaultLang();
+langSelect.value = currentLang;
+applyI18n(currentLang);
+langSelect.addEventListener("change", () => {
+  currentLang = langSelect.value;
+  applyI18n(currentLang);
+  setSelected(selected);
+  if (placeMode) setPlaceMode(placeMode);
+  stateDirty = true;
+});
 
-// v1.3.1 Debug flag for angle diagnostics
-let DEBUG_ANGLE = false;
-function dist(a,b){ return Math.hypot(a.x-b.x, a.y-b.y); }
-const keyOS = (o,s) => `${o}#${s}`;
-function clamp(v,lo,hi){ return Math.max(lo, Math.min(hi, v)); }
-function isNum(n){ return typeof n==='number' && Number.isFinite(n); }
-function angle(ax,ay,bx,by){ return Math.atan2(by - ay, bx - ax); }
-function norm(a){ let t=a%(2*Math.PI); if(t<0)t+=2*Math.PI; return t; }
-function angleToSector(th){ const t=norm(th); return Math.floor(t/SECTOR_RAD)%SECTORS; }
-function sectorRange(a0,a1){
-  a0=norm(a0); a1=norm(a1); const out=[];
-  if(a1>=a0){ const i0=angleToSector(a0),i1=angleToSector(a1); for(let i=i0;i!==((i1+1)%SECTORS); i=(i+1)%SECTORS) out.push(i); }
-  else { const i0=angleToSector(a0),i1=angleToSector(a1); for(let i=i0;i<SECTORS;i++) out.push(i); for(let i=0;i!==((i1+1)%SECTORS); i=(i+1)%SECTORS) out.push(i); }
-  return out;
+// --- RF Parameters & Network Analysis ---
+function getRfParams() {
+  return {
+    metersPerPixel,
+    fMHz,
+    sf: lora.sf,
+    bw: lora.bw,
+    model: propagationModel,
+    cumulative: useCumulativeAttenuation,
+    maxObstacleDb: MAX_OBSTACLE_DB,
+    fadeMarginDb,
+    txDbmDefault,
+    maxRetrans,
+    terrain: currentTerrain,
+    use3dObstacles
+  };
 }
-function loraRangeFactor(){ const sf = clamp(lora.sf,7,12); const sfF=1+(sf-7)*0.24; const bw=+lora.bw; const bwF=(bw===500)?0.9:(bw===250?1.0:1.2); const cr=clamp(+lora.cr,5,8); const crF=1+(cr-5)*0.05; return sfF*bwF*crF; }
-function getRange(){ return clamp(baseRange*loraRangeFactor(),80,4000); }
-function getRxThresh(){ return clamp(baseRxThresh/loraRangeFactor(),0.01,0.2); }
-function w2s(wx,wy){ return {x:(wx-camera.x)*camera.scale, y:(wy-camera.y)*camera.scale}; }
-function s2w(sx,sy){ return {x:sx/camera.scale + camera.x, y: sy/camera.scale + camera.y}; }
-function resolveNode(id){ if (id===server.id) return server; return hives.find(h=>h.id===id) || null; }
 
-// --- Polygon utilities ---
-function pointInPolygon(x, y, points) {
-  let inside = false;
-  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
-    if (((points[i].y > y) !== (points[j].y > y)) &&
-        (x < (points[j].x - points[i].x) * (y - points[i].y) / (points[j].y - points[i].y) + points[i].x)) {
-      inside = !inside;
+function invalidateRf(recalcCoverage = true) {
+  networkDirty = true;
+  stateDirty = true;
+  if (recalcCoverage) coverageDirty = true;
+}
+
+function updateSelectionAltitudes() {
+  const fmt = (node) => currentTerrain
+    ? `${sampleTerrainElevation(currentTerrain, node.x, node.y).toFixed(0)} m ASL`
+    : '—';
+  if (selHiveAlt && selected?.type === 'hive') selHiveAlt.textContent = fmt(selected.ref);
+  if (selRelayAlt && selected?.type === 'relay') selRelayAlt.textContent = fmt(selected.ref);
+  if (selServerAlt && selected?.type === 'server') selServerAlt.textContent = fmt(server);
+}
+
+function formatNodeLinkInfo(node) {
+  if (!networkAnalysis || !node) return '—';
+  const info = networkAnalysis.nodeStatus.get(node.id);
+  if (!info) return '—';
+  const isFr = currentLang === 'fr';
+  const badge = info.status === 'reliable' ? '🟢' : (info.status === 'marginal' ? '🟡' : '🔴');
+  const label = info.status === 'reliable'
+    ? (isFr ? 'Fiable' : 'Reliable')
+    : (info.status === 'marginal' ? (isFr ? 'Limite' : 'Marginal') : (isFr ? 'Hors portée' : 'Offline'));
+
+  if (info.status === 'offline') {
+    const direct = evaluateLink(node, server, spatialIndex.querySegment(node.x, node.y, server.x, server.y), getRfParams());
+    const terrInfo = currentTerrain
+      ? `\n${direct.losClear ? (isFr ? 'LOS dégagé' : 'LOS clear') : (isFr ? 'Relief bloquant' : 'Terrain blocked')}${direct.terrainLossDb > 0.2 ? ` (−${direct.terrainLossDb.toFixed(1)} dB)` : ''}`
+      : '';
+    return `${badge} ${label}\n` +
+      `${isFr ? 'Direct serveur' : 'Direct to server'}: ${direct.dMeters.toFixed(0)} m | ${direct.marginDb.toFixed(1)} dB (${isFr ? 'manque' : 'deficit'} ${(-direct.marginDb).toFixed(1)} dB)${terrInfo}`;
+  }
+
+  const hopLabel = isFr ? (info.hops > 1 ? 'sauts' : 'saut') : (info.hops > 1 ? 'hops' : 'hop');
+  const pathStr = info.path.join(' → ');
+  const parentDist = info.linkToParent ? `${info.linkToParent.dMeters.toFixed(0)} m` : '';
+  const fresnel = info.linkToParent ? `Fresnel R₁=${info.linkToParent.fresnelMidM.toFixed(1)} m` : '';
+  const terrSuffix = currentTerrain && info.linkToParent
+    ? (info.linkToParent.terrainLossDb > 0.2
+      ? `, Relief −${info.linkToParent.terrainLossDb.toFixed(1)} dB`
+      : `, ${isFr ? 'LOS dégagé' : 'LOS clear'}`)
+    : '';
+  return `${badge} ${label} (${info.hops} ${hopLabel}, min +${info.bottleneckMarginDb.toFixed(1)} dB)\n` +
+    `${pathStr}${parentDist ? ` (${parentDist}, ${fresnel}${terrSuffix})` : ''}`;
+}
+
+function updateNetworkHealthPill() {
+  if (!networkHealthPill || !networkAnalysis) return;
+  const s = networkAnalysis.summary;
+  if (s.totalHives === 0 && s.totalRelays === 0) {
+    networkHealthPill.textContent = '🟢 0/0';
+    return;
+  }
+  const parts = [`🟢 ${s.reliableHives}/${s.totalHives}`];
+  if (s.marginalHives > 0) parts.push(`🟡 ${s.marginalHives}`);
+  if (s.offlineHives > 0) parts.push(`🔴 ${s.offlineHives}`);
+  if (s.offlineRelays > 0) {
+    const rWord = currentLang === 'fr'
+      ? (s.offlineRelays > 1 ? 'relais off' : 'relais off')
+      : (s.offlineRelays > 1 ? 'relays off' : 'relay off');
+    parts.push(`⚠️ ${s.offlineRelays} ${rWord}`);
+  }
+  networkHealthPill.textContent = parts.join(' · ');
+}
+
+function recomputeNetwork() {
+  networkAnalysis = analyzeNetwork(
+    server,
+    relays,
+    hives,
+    (x0, y0, x1, y1) => spatialIndex.querySegment(x0, y0, x1, y1),
+    getRfParams()
+  );
+  networkDirty = false;
+  updateNetworkHealthPill();
+  if (selected?.type === 'hive' && selHiveLinkInfo) {
+    selHiveLinkInfo.textContent = formatNodeLinkInfo(selected.ref);
+    updateSelectionQuickLabel();
+  } else if (selected?.type === 'relay' && selRelayLinkInfo) {
+    selRelayLinkInfo.textContent = formatNodeLinkInfo(selected.ref);
+    updateSelectionQuickLabel();
+  }
+  updateSelectionAltitudes();
+  updateElevationProfile();
+}
+
+function updateSelectionQuickLabel() {
+  if (!selQuickLabel || !selected) return;
+  if (selected.type === 'hive') {
+    const st = networkAnalysis?.nodeStatus?.get(selected.ref.id)?.status;
+    const dot = st === 'reliable' ? '🟢 ' : (st === 'marginal' ? '🟡 ' : (st === 'offline' ? '🔴 ' : ''));
+    selQuickLabel.textContent = `${dot}${selected.ref.id}`;
+  } else if (selected.type === 'relay') {
+    const st = networkAnalysis?.nodeStatus?.get(selected.ref.id)?.status;
+    const dot = st === 'reliable' ? '🟢 ' : (st === 'marginal' ? '🟡 ' : (st === 'offline' ? '🔴 ' : ''));
+    selQuickLabel.textContent = `${dot}${selected.ref.id}`;
+  } else if (selected.type === 'server') {
+    selQuickLabel.textContent = `📡 ${selected.ref.id}`;
+  } else if (selected.type === 'obstacle') {
+    const mat = (selected.ref.material && MATERIALS[selected.ref.material]) ? selected.ref.material : 'default';
+    selQuickLabel.textContent = `Obs ${selected.ref.id} · ${MATERIALS[mat]?.name || mat}`;
+  }
+}
+
+// --- Elevation & Fresnel Profile Chart ---
+function drawElevationProfile(tx, rx, titleLabel) {
+  if (!elevationProfilePanel || !profileCanvas) return;
+  elevationProfilePanel.style.display = 'block';
+
+  const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+  const cssW = Math.max(240, profileCanvas.clientWidth || 340);
+  const cssH = Math.max(96, profileCanvas.clientHeight || 135);
+  const targetW = Math.round(cssW * dpr);
+  const targetH = Math.round(cssH * dpr);
+  if (profileCanvas.width !== targetW || profileCanvas.height !== targetH) {
+    profileCanvas.width = targetW;
+    profileCanvas.height = targetH;
+  }
+
+  const pCtx = profileCanvas.getContext('2d');
+  pCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  pCtx.clearRect(0, 0, cssW, cssH);
+
+  const prof = computeTerrainProfile(tx, rx, currentTerrain, {
+    fMHz,
+    metersPerPixel,
+    numSamples: 96
+  });
+  const obs = spatialIndex.querySegment(tx.x, tx.y, rx.x, rx.y);
+  const link = evaluateLink(tx, rx, obs, getRfParams());
+
+  const isFr = currentLang === 'fr';
+  if (profileTitle) {
+    profileTitle.textContent = titleLabel;
+  }
+  if (profileSummary) {
+    const statusTxt = !prof.losClear
+      ? (isFr ? 'LOS bloqué' : 'LOS blocked')
+      : (prof.fresnel60Clear ? (isFr ? 'Fresnel 60% dégagé' : '60% Fresnel clear') : (isFr ? 'Fresnel entamé' : 'Fresnel grazed'));
+    const marginTxt = `${link.marginDb >= 0 ? '+' : ''}${link.marginDb.toFixed(1)} dB`;
+    const reliefTxt = prof.diffractionLossDb > 0.1
+      ? (isFr ? ` · Relief −${prof.diffractionLossDb.toFixed(1)} dB` : ` · Relief −${prof.diffractionLossDb.toFixed(1)} dB`)
+      : '';
+    profileSummary.textContent = `${(prof.dMeters / 1000).toFixed(2)} km · ${marginTxt} · ${statusTxt}${reliefTxt}`;
+  }
+
+  const padL = 36, padR = 10, padT = 12, padB = 18;
+  const plotW = Math.max(10, cssW - padL - padR);
+  const plotH = Math.max(10, cssH - padT - padB);
+
+  let minY = Math.min(prof.zTxGround, prof.zRxGround);
+  let maxY = Math.max(prof.zTxAnt, prof.zRxAnt);
+  for (let i = 0; i < prof.samples.length; i++) {
+    const s = prof.samples[i];
+    if (s.terrainBulgeM < minY) minY = s.terrainBulgeM;
+    if (s.terrainBulgeM > maxY) maxY = s.terrainBulgeM;
+    if (s.fresnel60LowM < minY) minY = s.fresnel60LowM;
+    if (s.fresnel60HighM > maxY) maxY = s.fresnel60HighM;
+  }
+  const spanY = Math.max(16, maxY - minY);
+  minY -= spanY * 0.08;
+  maxY += spanY * 0.12;
+  const finalSpanY = Math.max(16, maxY - minY);
+
+  const pxX = (dM) => padL + (dM / prof.dMeters) * plotW;
+  const pxY = (zM) => padT + (1 - (zM - minY) / finalSpanY) * plotH;
+
+  // Grid & Y-axis labels
+  pCtx.strokeStyle = 'rgba(15, 23, 42, 0.09)';
+  pCtx.fillStyle = '#475569';
+  pCtx.font = '10px sans-serif';
+  pCtx.lineWidth = 1;
+  for (let g = 0; g <= 2; g++) {
+    const frac = g / 2;
+    const zVal = minY + frac * finalSpanY;
+    const yPos = padT + (1 - frac) * plotH;
+    pCtx.beginPath();
+    pCtx.moveTo(padL, yPos);
+    pCtx.lineTo(cssW - padR, yPos);
+    pCtx.stroke();
+    pCtx.textAlign = 'right';
+    pCtx.textBaseline = 'middle';
+    pCtx.fillText(`${Math.round(zVal)}m`, padL - 4, yPos);
+  }
+
+  // 60% Fresnel ellipsoid polygon
+  pCtx.save();
+  pCtx.beginPath();
+  for (let i = 0; i < prof.samples.length; i++) {
+    const s = prof.samples[i];
+    const x = pxX(s.dM);
+    const y = pxY(s.fresnel60HighM);
+    if (i === 0) pCtx.moveTo(x, y);
+    else pCtx.lineTo(x, y);
+  }
+  for (let i = prof.samples.length - 1; i >= 0; i--) {
+    const s = prof.samples[i];
+    pCtx.lineTo(pxX(s.dM), pxY(s.fresnel60LowM));
+  }
+  pCtx.closePath();
+  pCtx.fillStyle = !prof.losClear
+    ? 'rgba(239, 68, 68, 0.22)'
+    : (prof.fresnel60Clear ? 'rgba(34, 197, 94, 0.22)' : 'rgba(245, 158, 11, 0.24)');
+  pCtx.fill();
+  pCtx.restore();
+
+  // Terrain silhouette
+  pCtx.save();
+  pCtx.beginPath();
+  pCtx.moveTo(padL, padT + plotH);
+  for (let i = 0; i < prof.samples.length; i++) {
+    const s = prof.samples[i];
+    pCtx.lineTo(pxX(s.dM), pxY(s.terrainBulgeM));
+  }
+  pCtx.lineTo(padL + plotW, padT + plotH);
+  pCtx.closePath();
+  pCtx.fillStyle = 'rgba(120, 113, 108, 0.42)';
+  pCtx.fill();
+
+  pCtx.beginPath();
+  for (let i = 0; i < prof.samples.length; i++) {
+    const s = prof.samples[i];
+    const x = pxX(s.dM);
+    const y = pxY(s.terrainBulgeM);
+    if (i === 0) pCtx.moveTo(x, y);
+    else pCtx.lineTo(x, y);
+  }
+  pCtx.strokeStyle = '#475569';
+  pCtx.lineWidth = 1.6;
+  pCtx.stroke();
+  pCtx.restore();
+
+  // Line of sight
+  const x0 = pxX(0), y0Ant = pxY(prof.zTxAnt), y0Gnd = pxY(prof.zTxGround);
+  const x1 = pxX(prof.dMeters), y1Ant = pxY(prof.zRxAnt), y1Gnd = pxY(prof.zRxGround);
+  pCtx.save();
+  pCtx.setLineDash([4, 3]);
+  pCtx.strokeStyle = !prof.losClear ? '#dc2626' : '#2563eb';
+  pCtx.lineWidth = 1.6;
+  pCtx.beginPath();
+  pCtx.moveTo(x0, y0Ant);
+  pCtx.lineTo(x1, y1Ant);
+  pCtx.stroke();
+  pCtx.restore();
+
+  // Masts
+  pCtx.strokeStyle = '#0f172a';
+  pCtx.lineWidth = 2;
+  pCtx.beginPath();
+  pCtx.moveTo(x0, y0Gnd); pCtx.lineTo(x0, y0Ant);
+  pCtx.moveTo(x1, y1Gnd); pCtx.lineTo(x1, y1Ant);
+  pCtx.stroke();
+
+  pCtx.fillStyle = '#15803d';
+  pCtx.beginPath(); pCtx.arc(x0, y0Ant, 3.5, 0, TWO_PI); pCtx.fill();
+  pCtx.fillStyle = '#dc2626';
+  pCtx.beginPath(); pCtx.arc(x1, y1Ant, 3.5, 0, TWO_PI); pCtx.fill();
+
+  // Dominant diffraction ridge marker
+  if (prof.maxNu > -0.78 && prof.peakIndex >= 0 && prof.peakIndex < prof.samples.length) {
+    const pk = prof.samples[prof.peakIndex];
+    const pkX = pxX(pk.dM);
+    const pkY = pxY(pk.terrainBulgeM);
+    pCtx.fillStyle = !prof.losClear ? '#dc2626' : '#d97706';
+    pCtx.beginPath();
+    pCtx.moveTo(pkX, pkY - 6);
+    pCtx.lineTo(pkX - 4, pkY + 1);
+    pCtx.lineTo(pkX + 4, pkY + 1);
+    pCtx.closePath();
+    pCtx.fill();
+  }
+
+  // Distance axis
+  pCtx.fillStyle = '#64748b';
+  pCtx.font = '10px sans-serif';
+  pCtx.textAlign = 'left';
+  pCtx.textBaseline = 'bottom';
+  pCtx.fillText('0 m', padL, cssH - 2);
+  pCtx.textAlign = 'right';
+  pCtx.fillText(`${(prof.dMeters / 1000).toFixed(2)} km`, cssW - padR, cssH - 2);
+}
+
+function updateElevationProfile(forceOpen = false) {
+  if (!elevationProfilePanel) return;
+
+  if (measurePts.length === 2) {
+    const a = measurePts[0];
+    const b = measurePts[1];
+    const tx = a.ref || { id: a.label || 'A', x: a.x, y: a.y, role: 'hive', heightM: 1.2 };
+    const rx = b.ref || { id: b.label || 'B', x: b.x, y: b.y, role: 'server', heightM: server.heightM };
+    drawElevationProfile(tx, rx, `${a.label || 'A'} → ${b.label || 'B'}`);
+    return;
+  }
+
+  if (selected && (selected.type === 'hive' || selected.type === 'relay') && (!profileDismissed || forceOpen)) {
+    const node = selected.ref;
+    const info = networkAnalysis?.nodeStatus?.get(node.id);
+    const parent = (info && info.parentId) ? (resolveNode(info.parentId) || server) : server;
+    if (parent && Math.hypot(parent.x - node.x, parent.y - node.y) > 0.5) {
+      drawElevationProfile(node, parent, `${node.id} → ${parent.id}`);
+      return;
     }
   }
-  return inside;
+
+  elevationProfilePanel.style.display = 'none';
 }
 
-function getPolygonBounds(points) {
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const p of points) {
-    minX = Math.min(minX, p.x);
-    minY = Math.min(minY, p.y);
-    maxX = Math.max(maxX, p.x);
-    maxY = Math.max(maxY, p.y);
+// --- Coverage Heatmap ---
+function updateCoverageCanvas(isCoarse = false) {
+  if (!showCoverage) return;
+  if (networkDirty) recomputeNetwork();
+
+  const cols = isCoarse ? (currentTerrain ? 40 : 52) : (currentTerrain ? 76 : 96);
+  const rows = isCoarse ? (currentTerrain ? 28 : 36) : (currentTerrain ? 52 : 64);
+  if (covCanvas.width !== cols || covCanvas.height !== rows) {
+    covCanvas.width = cols;
+    covCanvas.height = rows;
   }
-  return { minX, minY, maxX, maxY };
+
+  const vp = getViewport();
+  covBounds = { minX: vp.minX, minY: vp.minY, maxX: vp.maxX, maxY: vp.maxY };
+  const spanX = Math.max(1, vp.maxX - vp.minX);
+  const spanY = Math.max(1, vp.maxY - vp.minY);
+  const baseRf = getRfParams();
+  const rf = currentTerrain
+    ? { ...baseRf, terrainSamples: isCoarse ? 16 : 26 }
+    : baseRf;
+  const maxHopsAllowed = Math.max(1, maxRetrans + 1);
+
+  const txNodes = [server];
+  if (networkAnalysis) {
+    for (const r of relays) {
+      const st = networkAnalysis.nodeStatus.get(r.id);
+      if (st && st.status !== 'offline' && st.hops < maxHopsAllowed) txNodes.push(r);
+    }
+    for (const h of hives) {
+      if (!h.canRelay) continue;
+      const st = networkAnalysis.nodeStatus.get(h.id);
+      if (st && st.status !== 'offline' && st.hops < maxHopsAllowed) txNodes.push(h);
+    }
+  }
+
+  const probe = { id: '__cov_probe__', role: 'hive', txPowerDbm: txDbmDefault, heightM: 1.2, antennaGainDbi: 0, x: 0, y: 0 };
+  const txMeta = txNodes.map(tx => {
+    const txDbm = isNum(tx.txPowerDbm) ? tx.txPowerDbm : txDbmDefault;
+    const minTxDbm = Math.min(txDbm, probe.txPowerDbm);
+    const txGain = isNum(tx.antennaGainDbi) ? tx.antennaGainDbi : (tx.role === 'server' ? 5 : (tx.role === 'relay' ? 3 : 0));
+    const baseHt = isNum(tx.heightM) ? tx.heightM : (tx.role === 'server' ? 10 : (tx.role === 'relay' ? 5 : 1.2));
+    const elevBonus = currentTerrain
+      ? Math.max(0, sampleTerrainElevation(currentTerrain, tx.x, tx.y) - currentTerrain.minElev)
+      : 0;
+    const maxRangeM = calcLinkRangeMeters({
+      sf: lora.sf,
+      bw: lora.bw,
+      txDbm: minTxDbm,
+      txGainDbi: txGain,
+      rxGainDbi: probe.antennaGainDbi,
+      fMHz,
+      model: propagationModel,
+      ht_m: baseHt + elevBonus,
+      hr_m: probe.heightM,
+      fadeMarginDb: 0
+    });
+    return { tx, maxRangePx: maxRangeM / Math.max(0.0001, metersPerPixel) };
+  });
+
+  const img = covCtx.createImageData(cols, rows);
+  const data = img.data;
+
+  for (let row = 0; row < rows; row++) {
+    const wy = vp.minY + ((row + 0.5) / rows) * spanY;
+    for (let col = 0; col < cols; col++) {
+      const wx = vp.minX + ((col + 0.5) / cols) * spanX;
+      probe.x = wx;
+      probe.y = wy;
+
+      let bestMargin = -Infinity;
+      for (let t = 0; t < txMeta.length; t++) {
+        const { tx, maxRangePx } = txMeta[t];
+        if (Math.hypot(wx - tx.x, wy - tx.y) > maxRangePx) continue;
+        const obs = spatialIndex.querySegment(tx.x, tx.y, wx, wy);
+        const link = evaluateLink(
+          { ...tx, txPowerDbm: Math.min(tx.txPowerDbm ?? txDbmDefault, probe.txPowerDbm) },
+          probe,
+          obs,
+          rf
+        );
+        if (link.marginDb > bestMargin) bestMargin = link.marginDb;
+      }
+
+      const idx = (row * cols + col) * 4;
+      if (bestMargin >= fadeMarginDb + 10) {
+        data[idx] = 22; data[idx + 1] = 163; data[idx + 2] = 74; data[idx + 3] = 92;
+      } else if (bestMargin >= fadeMarginDb) {
+        data[idx] = 34; data[idx + 1] = 197; data[idx + 2] = 94; data[idx + 3] = 62;
+      } else if (bestMargin >= 0) {
+        data[idx] = 245; data[idx + 1] = 158; data[idx + 2] = 11; data[idx + 3] = 68;
+      } else {
+        data[idx + 3] = 0;
+      }
+    }
+  }
+
+  covCtx.putImageData(img, 0, 0);
+  coverageDirty = false;
+
+  if (isCoarse) {
+    if (coverageRefineTimer) clearTimeout(coverageRefineTimer);
+    coverageRefineTimer = setTimeout(() => {
+      if (showCoverage) updateCoverageCanvas(false);
+    }, 160);
+  }
 }
 
-function polygonContainsPoint(obstacle, x, y) {
-  if (obstacle.type !== 'polygon') return false;
-  return pointInPolygon(x, y, obstacle.points);
+function setCoverageEnabled(enabled) {
+  showCoverage = !!enabled;
+  if (showCoverageChk) showCoverageChk.checked = showCoverage;
+  if (coverageToggleBtn) coverageToggleBtn.classList.toggle('active', showCoverage);
+  coverageDirty = true;
+  stateDirty = true;
+  if (!showCoverage && coverageRefineTimer) {
+    clearTimeout(coverageRefineTimer);
+    coverageRefineTimer = null;
+  }
 }
 
-function obstacleContainsPoint(obstacle, x, y) {
-  if (obstacle.type === 'polygon') {
-    return polygonContainsPoint(obstacle, x, y);
+if (coverageToggleBtn) {
+  coverageToggleBtn.addEventListener('click', () => setCoverageEnabled(!showCoverage));
+}
+
+// --- Responsive Drawer, Canvas HiDPI Sizing & HUD Helpers ---
+function isMobileLayout() {
+  return window.innerWidth <= 900;
+}
+
+function openDrawer() {
+  document.body.classList.add('drawer-open');
+}
+
+function closeDrawer() {
+  document.body.classList.remove('drawer-open');
+}
+
+function toggleDrawer() {
+  document.body.classList.toggle('drawer-open');
+}
+
+if (drawerToggleBtn) drawerToggleBtn.addEventListener('click', toggleDrawer);
+if (drawerCloseBtn) drawerCloseBtn.addEventListener('click', closeDrawer);
+if (drawerBackdrop) drawerBackdrop.addEventListener('click', closeDrawer);
+
+let minimapUserToggled = false;
+let wasMobileLayout = isMobileLayout();
+if (wasMobileLayout && minimapWrap) {
+  minimapWrap.classList.add('collapsed');
+}
+if (minimapToggleBtn && minimapWrap) {
+  minimapToggleBtn.classList.toggle('active', !minimapWrap.classList.contains('collapsed'));
+  minimapToggleBtn.addEventListener('click', () => {
+    minimapUserToggled = true;
+    minimapWrap.classList.toggle('collapsed');
+    minimapToggleBtn.classList.toggle('active', !minimapWrap.classList.contains('collapsed'));
+  });
+}
+
+function resizeCanvas(initial = false) {
+  if (!playground) return;
+  const nowMob = isMobileLayout();
+  if (nowMob && !wasMobileLayout && minimapWrap && !minimapUserToggled) {
+    minimapWrap.classList.add('collapsed');
+    if (minimapToggleBtn) minimapToggleBtn.classList.remove('active');
+  }
+  wasMobileLayout = nowMob;
+  const w = Math.max(1, playground.clientWidth || window.innerWidth || 1000);
+  const h = Math.max(1, playground.clientHeight || window.innerHeight || 640);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  const prevCenterX = camera.x + viewWidth / (2 * camera.scale);
+  const prevCenterY = camera.y + viewHeight / (2 * camera.scale);
+
+  viewWidth = w;
+  viewHeight = h;
+  viewDpr = dpr;
+
+  const targetW = Math.round(w * dpr);
+  const targetH = Math.round(h * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+
+  if (initial || !hasInitializedViewport) {
+    hasInitializedViewport = true;
+    camera.x = server.x - viewWidth / (2 * camera.scale);
+    camera.y = server.y - viewHeight / (2 * camera.scale);
   } else {
-    // Circular obstacle
-    const dx = x - obstacle.x;
-    const dy = y - obstacle.y;
-    return (dx * dx + dy * dy) <= (obstacle.radius * obstacle.radius);
+    camera.x = prevCenterX - viewWidth / (2 * camera.scale);
+    camera.y = prevCenterY - viewHeight / (2 * camera.scale);
+  }
+  coverageDirty = true;
+  stateDirty = true;
+}
+
+resizeCanvas(true);
+if (typeof ResizeObserver !== 'undefined' && playground) {
+  const ro = new ResizeObserver(() => resizeCanvas(false));
+  ro.observe(playground);
+} else {
+  window.addEventListener('resize', () => resizeCanvas(false));
+}
+
+function setMeasureMode(on) {
+  measureMode = !!on;
+  if (measurePanel) measurePanel.style.display = measureMode ? '' : 'none';
+  if (measureToggleBtn) measureToggleBtn.classList.toggle('active', measureMode);
+  if (quickMeasureBtn) quickMeasureBtn.classList.toggle('active', measureMode);
+  if (measureMode) {
+    setPlaceMode(null);
+    if (isMobileLayout()) closeDrawer();
+  } else {
+    measurePts.length = 0;
+    if (measureResult) measureResult.textContent = '';
+    if (canvasMeasurePill) {
+      canvasMeasurePill.textContent = '';
+      canvasMeasurePill.style.display = 'none';
+    }
   }
 }
 
-// --- Performance Optimization Functions ---
+function setPlaceMode(mode) {
+  placeMode = (mode === 'hive' || mode === 'relay' || mode === 'obstacle') ? mode : null;
+  const dict = STRINGS[currentLang] || STRINGS.en;
+  if (placeModeBanner && placeModeText) {
+    if (placeMode) {
+      placeModeText.textContent = placeMode === 'hive'
+        ? dict.placeHiveHint
+        : (placeMode === 'relay' ? dict.placeRelayHint : dict.placeObsHint);
+      placeModeBanner.style.display = 'flex';
+    } else {
+      placeModeBanner.style.display = 'none';
+    }
+  }
+  if (quickAddHiveBtn) quickAddHiveBtn.classList.toggle('active', placeMode === 'hive');
+  if (quickAddRelayBtn) quickAddRelayBtn.classList.toggle('active', placeMode === 'relay');
+  if (quickAddObsBtn) quickAddObsBtn.classList.toggle('active', placeMode === 'obstacle');
+  if (placeMode) {
+    if (measureMode) setMeasureMode(false);
+    if (isMobileLayout()) closeDrawer();
+  }
+}
+
+if (quickAddHiveBtn) quickAddHiveBtn.addEventListener('click', () => setPlaceMode(placeMode === 'hive' ? null : 'hive'));
+if (quickAddRelayBtn) quickAddRelayBtn.addEventListener('click', () => setPlaceMode(placeMode === 'relay' ? null : 'relay'));
+if (quickAddObsBtn) quickAddObsBtn.addEventListener('click', () => setPlaceMode(placeMode === 'obstacle' ? null : 'obstacle'));
+if (cancelPlaceBtn) cancelPlaceBtn.addEventListener('click', () => setPlaceMode(null));
+if (quickFocusBtn) quickFocusBtn.addEventListener('click', () => focusServer('fit', 600));
+if (quickMeasureBtn) quickMeasureBtn.addEventListener('click', () => setMeasureMode(!measureMode));
+
+function zoomAt(sx, sy, factor) {
+  const old = camera.scale;
+  const neu = clamp(old * factor, minScale, maxScale);
+  if (neu === old) return;
+  const mWorld = s2w(sx, sy);
+  camera.x = mWorld.x - (sx / neu);
+  camera.y = mWorld.y - (sy / neu);
+  camera.scale = neu;
+  coverageDirty = true;
+  stateDirty = true;
+}
+
+if (zoomInBtn) zoomInBtn.addEventListener('click', () => zoomAt(viewWidth / 2, viewHeight / 2, 1.25));
+if (zoomOutBtn) zoomOutBtn.addEventListener('click', () => zoomAt(viewWidth / 2, viewHeight / 2, 0.8));
+
+// --- Utils ---
+function appendCapped(el, msg, maxLines = 300) {
+  const lines = el.textContent ? el.textContent.split("\n") : [];
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  lines.push(msg);
+  if (lines.length > maxLines) {
+    lines.splice(0, lines.length - maxLines);
+  }
+  el.textContent = lines.join("\n") + "\n";
+  el.scrollTop = el.scrollHeight;
+}
+
+function log(msg) { appendCapped(logs, msg, 300); }
+function debug(msg) { appendCapped(debugLogs, msg, 300); }
+
+function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+const keyOS = (o, s) => `${o}#${s}`;
+function loraRangeFactor() {
+  const sf = clamp(lora.sf, 7, 12);
+  const sfF = 1 + (sf - 7) * 0.24;
+  const bw = +lora.bw;
+  const bwF = (bw === 500) ? 0.9 : (bw === 250 ? 1.0 : 1.2);
+  const cr = clamp(+lora.cr, 5, 8);
+  const crF = 1 + (cr - 5) * 0.05;
+  return sfF * bwF * crF;
+}
+function getRange() { return clamp(baseRange * loraRangeFactor(), 80, 4000); }
+function getRxThresh() { return clamp(baseRxThresh / loraRangeFactor(), 0.01, 0.2); }
+function w2s(wx, wy) { return { x: (wx - camera.x) * camera.scale, y: (wy - camera.y) * camera.scale }; }
+function s2w(sx, sy) { return { x: sx / camera.scale + camera.x, y: sy / camera.scale + camera.y }; }
+function resolveNode(id) {
+  if (id === server.id) return server;
+  return relays.find(r => r.id === id) || hives.find(h => h.id === id) || null;
+}
+
+function syncAllUiFromModel() {
+  if (propModelInput) propModelInput.value = PROPAGATION_MODELS[propagationModel] ? propagationModel : 'two_ray';
+  sfInput.value = lora.sf;
+  bwInput.value = String(lora.bw);
+  crInput.value = String(lora.cr);
+  mppInput.value = metersPerPixel;
+  if (geoMPP) geoMPP.value = metersPerPixel;
+  realisticChk.checked = realistic;
+  freqInput.value = fMHz;
+  txDbmInput.value = txDbmDefault;
+  if (fadeMarginInput) fadeMarginInput.value = fadeMarginDb;
+  if (showLinksChk) showLinksChk.checked = showLinks;
+  if (showCoverageChk) showCoverageChk.checked = showCoverage;
+  if (coverageToggleBtn) coverageToggleBtn.classList.toggle('active', showCoverage);
+  if (shadowFadingChk) shadowFadingChk.checked = shadowFading;
+  if (dutyCycleChk) dutyCycleChk.checked = enforceDutyCycle;
+  if (cumulativeChk) cumulativeChk.checked = useCumulativeAttenuation;
+  if (maxAttenuationInput) maxAttenuationInput.value = MAX_OBSTACLE_DB;
+  if (debugAngleChk) debugAngleChk.checked = DEBUG_ANGLE;
+  if (typeof syncGeoInputsFromRef === 'function') syncGeoInputsFromRef();
+}
+
+// --- Batch Import Helpers ---
 function addObstaclesBatch(batch) {
   for (const item of batch) {
     if (item.type === 'point') {
       const { x, y, properties } = item;
-      if ((properties.name || '').toLowerCase() === 'server') {
+      const nm = (properties.name || '').toLowerCase();
+      const role = (properties.role || '').toLowerCase();
+      if (nm === 'server') {
         server.x = x;
         server.y = y;
-      } else {
-        const nh = {
+      } else if (role === 'relay' || nm.startsWith('relay')) {
+        relays.push({
           x, y,
-          id: `Hive ${hives.length + 1}`,
+          id: nextRelayId(),
+          role: 'relay',
           txPower: 1,
+          txPowerDbm: txDbmDefault,
+          heightM: 5,
+          antennaGainDbi: 3,
+          canRelay: true,
           seenData: new Set(),
           seenAck: new Set(),
           ackPulses: [],
-          txPowerDbm: txDbmDefault
-        };
-        hives.push(nh);
-        spatialIndex.add(nh);
+          dutyBlockedUntil: 0
+        });
+      } else {
+        hives.push({
+          x, y,
+          id: nextHiveId(),
+          role: 'hive',
+          txPower: 1,
+          txPowerDbm: txDbmDefault,
+          heightM: 1.2,
+          antennaGainDbi: 0,
+          canRelay: properties.canRelay !== undefined ? !!properties.canRelay : true,
+          seenData: new Set(),
+          seenAck: new Set(),
+          ackPulses: [],
+          dutyBlockedUntil: 0
+        });
       }
     } else if (item.type === 'polygon') {
-      const { points, properties, material, k } = item;
-      
-      if (points.length >= 3) {
-        const bounds = getPolygonBounds(points);
-        const absorption = properties.absorption ? clamp(+properties.absorption, 0.00001, 5) : k;
-        const loss = properties.loss ? clamp(+properties.loss, 0, 0.95) : absorption * 0.1;
-        
+      const { points, properties = {}, material, k } = item;
+      const cleaned = cleanPolygonRing(points);
+      if (cleaned.length >= 3) {
+        const bounds = getPolygonBounds(cleaned);
+        const mat = (typeof material === 'string' && MATERIALS[material]) ? material : 'default';
+        const rawAbs = properties.absorption !== undefined && properties.absorption !== '' ? Number(properties.absorption) : NaN;
+        const absorption = Number.isFinite(rawAbs)
+          ? clamp(rawAbs, 0, 5)
+          : (isNum(k) ? clamp(k, 0, 5) : getMaterialAlpha(mat));
+        const rawLoss = properties.loss !== undefined && properties.loss !== '' ? Number(properties.loss) : NaN;
+        const loss = Number.isFinite(rawLoss) ? clamp(rawLoss, 0, 0.95) : clamp(absorption * 0.1, 0, 0.95);
+        const heightM = isNum(item.heightM) ? clamp(item.heightM, 0, 300) : parseObstacleHeightM(properties, mat);
+
         const no = {
           id: obsCounter++,
           type: 'polygon',
-          points,
+          points: cleaned,
           loss,
           absorption,
+          heightM,
           bounds,
-          material,
-          k
+          material: mat,
+          k: absorption
         };
-        
+
         obstacles.push(no);
         spatialIndex.add(no);
-        
-        debug(`Added polygon: material=${material}, α=${absorption.toFixed(3)}, vertices=${points.length}`);
       }
     }
   }
-  stateDirty = true;
+  invalidateRf(true);
 }
 
-function createPath2D(obstacle) {
-  if (obstacle.type === 'polygon') {
-    const path = new Path2D();
-    const points = obstacle.points;
-    if (points.length > 0) {
-      const first = w2s(points[0].x, points[0].y);
-      path.moveTo(first.x, first.y);
-      for (let i = 1; i < points.length; i++) {
-        const p = w2s(points[i].x, points[i].y);
-        path.lineTo(p.x, p.y);
+function getPolygonPath2D(obstacle) {
+  let path = path2DCache.get(obstacle.id);
+  if (!path) {
+    path = new Path2D();
+    const pts = obstacle.points;
+    if (pts && pts.length > 0) {
+      path.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) {
+        path.lineTo(pts[i].x, pts[i].y);
       }
       path.closePath();
     }
-    return path;
-  } else {
-    // Circular obstacle
-    const path = new Path2D();
-    const s = w2s(obstacle.x, obstacle.y);
-    const r = obstacle.radius * camera.scale;
-    path.arc(s.x, s.y, r, 0, Math.PI * 2);
-    return path;
+    path2DCache.set(obstacle.id, path);
   }
+  return path;
 }
 
 function getViewport() {
   return {
     minX: camera.x,
     minY: camera.y,
-    maxX: camera.x + canvas.width / camera.scale,
-    maxY: camera.y + canvas.height / camera.scale
+    maxX: camera.x + viewWidth / camera.scale,
+    maxY: camera.y + viewHeight / camera.scale
   };
 }
 
-// --- v1.3.3 Debug and RX helpers ---
-function debugRxDecision(tag, src, dst, theta, aPhys, d_m, fspl_dB, lossObs_dB, Ptx_dBm, sens_dBm, ok) {
-  console.debug(`[${tag}] θ=${(theta*180/Math.PI).toFixed(1)}°  ` +
-    `alphaPhys=${aPhys.toFixed(3)}  lossObs=${lossObs_dB.toFixed(1)}dB  ` +
-    `d=${d_m.toFixed(1)}m  FSPL=${fspl_dB.toFixed(1)}dB  ` +
-    `Ptx=${Ptx_dBm}dBm  Prx=${(Ptx_dBm - fspl_dB - lossObs_dB).toFixed(1)}dBm  ` +
-    `sens=${sens_dBm}dBm  RX=${ok ? '✔' : '✖'}`);
+// --- Debug & RX Decisions ---
+function debugRxDecision(tag, srcId, dstId, theta, link, Ptx_dBm, ok, reason) {
+  const terrStr = (link.terrainLossDb && link.terrainLossDb > 0.05) ? ` terr=${link.terrainLossDb.toFixed(1)}dB` : '';
+  const msg = `[${tag}] ${srcId}→${dstId} (${propagationModel}) θ=${(theta * 180 / Math.PI).toFixed(1)}° ` +
+    `d=${link.dMeters.toFixed(1)}m path=${link.pathDb.toFixed(1)}dB${terrStr} obs=${link.obstacleLossDb.toFixed(1)}dB(${link.obstaclePathMeters.toFixed(1)}m) ` +
+    `Ptx=${Ptx_dBm}dBm Prx=${link.rxDbm.toFixed(1)}dBm sens=${link.sensDbm.toFixed(1)}dBm ` +
+    `margin=${link.marginDb.toFixed(1)}dB RX=${ok ? 'OK' : reason.toUpperCase()}`;
+  console.debug(msg);
+  debug(msg);
 }
 
-// --- Realistic radio helpers ---
-function loraSensitivityDbm(sf, bw){
-  // More realistic LoRa sensitivity values (worse than theoretical)
-  // Accounts for real-world conditions, noise floor, implementation losses
-  const table = {7:-118, 8:-121, 9:-124, 10:-127, 11:-129.5, 12:-132};
-  let s = table[sf] ?? -125;
-  if (bw==250) s += 3; else if (bw==500) s += 6;
-  return s;
-}
-function fsplDb(d_m, f_MHz){
-  return 32.44 + 20*Math.log10(f_MHz) + 20*Math.log10(Math.max(0.001,d_m/1000));
-}
-// Compute LOS range (meters) without obstacles, from TX, f, SF/BW
-function calcRealisticRangeMeters(sf, bw, txDbm, freqMHz=868){
-  const sens = loraSensitivityDbm(sf, bw);
-  const rhs = txDbm - sens;
-  const A = 32.44 + 20*Math.log10(freqMHz);
-  const log10_dkm = (rhs - A) / 20;
-  const d_km = Math.pow(10, log10_dkm);
-  return Math.max(1, d_km*1000);
+function canReceive(wave, target) {
+  const candidates = spatialIndex.querySegment(wave.x, wave.y, target.x, target.y);
+  const rf = getRfParams();
+
+  if (realistic) {
+    const shadowDb = shadowFading ? gaussianSample() * 6 : 0;
+    const link = evaluateLink(wave, target, candidates, { ...rf, shadowDb });
+    let ok = link.reachable;
+    let reason = ok ? 'ok' : 'shadow';
+
+    // Co-SF collision & 6 dB capture effect check against simultaneously arriving waves
+    if (ok) {
+      const arrivalTol = Math.max(8, (wave.maxRadius || 300) * 0.015);
+      for (const other of waves) {
+        if (other === wave || other.emitterId === wave.emitterId) continue;
+        if (Math.abs(dist(other, target) - other.r) <= arrivalTol) {
+          const otherObs = spatialIndex.querySegment(other.x, other.y, target.x, target.y);
+          const otherLink = evaluateLink(other, target, otherObs, { ...rf, shadowDb: 0 });
+          if (otherLink.reachable && otherLink.rxDbm > link.rxDbm - 6) {
+            ok = false;
+            reason = 'collision';
+            break;
+          }
+        }
+      }
+    }
+
+    if (DEBUG_ANGLE) {
+      const th = angleFromPoint(wave.x, wave.y, target.x, target.y);
+      debugRxDecision(wave.type, wave.emitterId, target.id, th, link, wave.txPowerDbm ?? txDbmDefault, ok, reason);
+    }
+    return { ok, reason, link };
+  }
+
+  // Non-realistic visual mode fallback
+  const att = P.computeSegmentAttenuation(
+    wave.x, wave.y, target.x, target.y,
+    candidates, metersPerPixel, useCumulativeAttenuation, MAX_OBSTACLE_DB
+  );
+  const rxT = getRxThresh();
+  const eff = wave.alpha * att.powerFactor;
+  const ok = eff >= rxT;
+  if (DEBUG_ANGLE) {
+    debug(`[${wave.type}] ${wave.emitterId}→${target.id} visual eff=${eff.toFixed(4)} thresh=${rxT.toFixed(4)} lossObs=${att.lossDb.toFixed(1)}dB RX=${ok ? 'OK' : 'DROP'}`);
+  }
+  return { ok, reason: ok ? 'ok' : 'shadow', link: null };
 }
 
 // Camera bounds & fit
-function getWorldBounds(includeViewport=false){
-  let minX=server.x,minY=server.y,maxX=server.x,maxY=server.y;
-  for (const h of hives){ minX=Math.min(minX,h.x); minY=Math.min(minY,h.y); maxX=Math.max(maxX,h.x); maxY=Math.max(maxY,h.y); }
-  for (const o of obstacles){ 
+function getWorldBounds(includeViewport = false) {
+  let minX = server.x, minY = server.y, maxX = server.x, maxY = server.y;
+  for (const h of hives) {
+    minX = Math.min(minX, h.x); minY = Math.min(minY, h.y);
+    maxX = Math.max(maxX, h.x); maxY = Math.max(maxY, h.y);
+  }
+  for (const r of relays) {
+    minX = Math.min(minX, r.x); minY = Math.min(minY, r.y);
+    maxX = Math.max(maxX, r.x); maxY = Math.max(maxY, r.y);
+  }
+  for (const o of obstacles) {
     if (o.type === 'polygon') {
-      minX=Math.min(minX,o.bounds.minX); minY=Math.min(minY,o.bounds.minY); 
-      maxX=Math.max(maxX,o.bounds.maxX); maxY=Math.max(maxY,o.bounds.maxY);
+      const b = o.bounds || getPolygonBounds(o.points);
+      minX = Math.min(minX, b.minX); minY = Math.min(minY, b.minY);
+      maxX = Math.max(maxX, b.maxX); maxY = Math.max(maxY, b.maxY);
     } else {
-      minX=Math.min(minX,o.x-o.radius); minY=Math.min(minY,o.y-o.radius); 
-      maxX=Math.max(maxX,o.x+o.radius); maxY=Math.max(maxY,o.y+o.radius);
+      minX = Math.min(minX, o.x - o.radius); minY = Math.min(minY, o.y - o.radius);
+      maxX = Math.max(maxX, o.x + o.radius); maxY = Math.max(maxY, o.y + o.radius);
     }
   }
-  if (includeViewport){
-    const vmin={x:camera.x,y:camera.y}, vmax={x:camera.x+canvas.width/camera.scale,y:camera.y+canvas.height/camera.scale};
-    minX=Math.min(minX,vmin.x); minY=Math.min(minY,vmin.y); maxX=Math.max(maxX,vmax.x); maxY=Math.max(maxY,vmax.y);
+  if (includeViewport) {
+    const vmin = { x: camera.x, y: camera.y };
+    const vmax = { x: camera.x + viewWidth / camera.scale, y: camera.y + viewHeight / camera.scale };
+    minX = Math.min(minX, vmin.x); minY = Math.min(minY, vmin.y);
+    maxX = Math.max(maxX, vmax.x); maxY = Math.max(maxY, vmax.y);
   }
-  return {minX,minY,maxX,maxY};
+  return { minX, minY, maxX, maxY };
 }
-function fitCameraToBounds(bounds, paddingPx=60){
-  const width = bounds.maxX - bounds.minX || 1;
-  const height = bounds.maxY - bounds.minY || 1;
-  const sx = (canvas.width - 2*paddingPx) / width;
-  const sy = (canvas.height - 2*paddingPx) / height;
-  let newScale = Math.max(0.02, Math.min(maxScale, Math.min(sx, sy)));
-  newScale = Math.max(newScale, minScale);
-  const cx = (bounds.minX + bounds.maxX) / 2;
-  const cy = (bounds.minY + bounds.maxY) / 2;
+
+function fitCameraToBounds(bounds, paddingPx = 60) {
+  const width = Math.max(1, bounds.maxX - bounds.minX);
+  const height = Math.max(1, bounds.maxY - bounds.minY);
+  const pad = Math.min(paddingPx, Math.floor(Math.min(viewWidth, viewHeight) * 0.14));
+  const sx = Math.max(1, viewWidth - 2 * pad) / width;
+  const sy = Math.max(1, viewHeight - 2 * pad) / height;
+  const newScale = clamp(Math.min(sx, sy), minScale, maxScale);
+  const cx = (bounds.minX + bounds.maxX) * 0.5;
+  const cy = (bounds.minY + bounds.maxY) * 0.5;
   camera.scale = newScale;
-  camera.x = cx - (canvas.width / (2*camera.scale));
-  camera.y = cy - (canvas.height / (2*camera.scale));
+  camera.x = cx - (viewWidth / (2 * camera.scale));
+  camera.y = cy - (viewHeight / (2 * camera.scale));
+  coverageDirty = true;
   stateDirty = true;
 }
-function focusServer(mode='fit', radiusPx=600){
-  if (mode==='fit'){
-    fitCameraToBounds({minX:server.x-radiusPx, minY:server.y-radiusPx, maxX:server.x+radiusPx, maxY:server.y+radiusPx});
+
+function focusServer(mode = 'fit', radiusPx = 600) {
+  if (mode === 'fit') {
+    fitCameraToBounds({ minX: server.x - radiusPx, minY: server.y - radiusPx, maxX: server.x + radiusPx, maxY: server.y + radiusPx });
   } else {
-    camera.x = server.x - (canvas.width/2)/camera.scale;
-    camera.y = server.y - (canvas.height/2)/camera.scale;
-    stateDirty=true;
+    camera.x = server.x - (viewWidth / 2) / camera.scale;
+    camera.y = server.y - (viewHeight / 2) / camera.scale;
+    coverageDirty = true;
+    stateDirty = true;
   }
 }
-focusServerBtn.addEventListener('click', ()=> focusServer('fit', 600));
+focusServerBtn.addEventListener('click', () => focusServer('fit', 600));
 
 // --- Data & waves ---
-function createData(h){
-  const seq=seqCounter++;
-  const d={seq,id:h.id,timestamp:Date.now(),temperature:(20+Math.random()*5).toFixed(1),hops:0};
-  emittedAt.set(keyOS(h.id,seq), performance.now());
-  stats.dataSent++; statsDirty=true; return d;
-}
-function computeVisualMaxRadiusPx(source){
-  if (!realistic) return getRange(); // legacy visual
-  const rangeM = calcRealisticRangeMeters(lora.sf, lora.bw, source?.txPowerDbm ?? txDbmDefault, fMHz);
-  const px = rangeM / Math.max(0.0001, metersPerPixel);
-  return clamp(px, 10, 200000); // safety clamp
-}
-function emitWave(source, type="DATA", data=null, origin=null, ttl=maxRetrans){
-  const startAlpha = (source && typeof source.txPower==='number') ? clamp(source.txPower,0.2,2) : 1;
-  const maxR = computeVisualMaxRadiusPx(source);
-  const startTime = performance.now();
-  const w = { 
-    x:source.x, y:source.y, r:0, alpha:startAlpha, type, 
-    data:data||createData(source), origin:origin||source.id, emitterId:source.id, 
-    hit:{}, ttl, 
-    alphaSectors:new Array(SECTORS).fill(1),      // Visual (clamped) for rendering
-    alphaPhysical:new Array(SECTORS).fill(1),     // Physical (unclamped) for RX - v1.3.3
-    obstacleApplied:new Set(), 
-    maxRadius:maxR, startTime, lastUpdateTime:startTime,
-    // v1.3.0: Cumulative path tracking
-    pathMeters: new Float32Array(SECTORS).fill(0),
-    rPrev: 0,
-    // v1.3.3: Origin-inside obstacle handling
-    originInsideProcessed: new Set()
+function createData(h, toaMs = 56.6) {
+  const seq = seqCounter++;
+  const d = {
+    seq,
+    id: h.id,
+    timestamp: Date.now(),
+    temperature: (20 + Math.random() * 5).toFixed(1),
+    hops: 0,
+    radioTimeMs: toaMs
   };
-  
-  // v1.3.3: Handle wave origin inside/tangent obstacles with one-shot thickness
-  for (const ob of obstacles) {
-    if (obstacleContainsPoint(ob, w.x, w.y) || 
-        (ob.type !== 'polygon' && Math.hypot(ob.x - w.x, ob.y - w.y) <= ob.radius + 2)) {
-      
-      const thickness = ob.type === 'polygon' 
-        ? Math.sqrt((ob.bounds.maxX - ob.bounds.minX) * (ob.bounds.maxY - ob.bounds.minY)) * 0.5
-        : ob.radius * 2;
-      
-      const k = ob.k || ob.absorption || getMaterialAlpha(ob.material || 'default');
-      const thicknessM = thickness * metersPerPixel;
-      const sectors = sectorsHitByObstacle(ob, w);
-      const sharePerSector = thicknessM / sectors.length;
-      
-      for (const s of sectors) {
-        w.pathMeters[s] += sharePerSector;
-      }
-      
-      w.originInsideProcessed.add(ob.id);
-      debug(`Origin inside obstacle ${ob.id}: applied one-shot thickness ${thickness.toFixed(1)}px`);
-    }
+  emittedAt.set(keyOS(h.id, seq), performance.now());
+  stats.dataSent++;
+  statsDirty = true;
+  return d;
+}
+
+function computeVisualMaxRadiusPx(source, type = 'DATA', origin = null) {
+  if (!realistic) return getRange();
+  const txDbm = isNum(source?.txPowerDbm) ? source.txPowerDbm : txDbmDefault;
+  const txGainDbi = isNum(source?.antennaGainDbi) ? source.antennaGainDbi : (source?.role === 'server' ? 5 : (source?.role === 'relay' ? 3 : 0));
+  const baseHt = isNum(source?.heightM) ? source.heightM : (source?.role === 'server' ? 10 : (source?.role === 'relay' ? 5 : 1.2));
+  const srcElevBonus = (currentTerrain && isNum(source?.x) && isNum(source?.y))
+    ? Math.max(0, sampleTerrainElevation(currentTerrain, source.x, source.y) - currentTerrain.minElev)
+    : 0;
+  const ht_m = baseHt + srcElevBonus;
+
+  const targets = [];
+  if (type === 'DATA') {
+    targets.push(server);
+  } else {
+    targets.push(resolveNode(origin) || { role: 'hive', heightM: 1.2, antennaGainDbi: 0 });
   }
+  for (const r of relays) {
+    if (r !== source) targets.push(r);
+  }
+  for (const h of hives) {
+    if (h !== source && (h.canRelay || (origin && h.id === origin))) targets.push(h);
+  }
+
+  let maxRangeM = 0;
+  for (const rxRef of targets) {
+    if (!rxRef || rxRef === source) continue;
+    const rxGainDbi = isNum(rxRef.antennaGainDbi) ? rxRef.antennaGainDbi : (rxRef.role === 'server' ? 5 : (rxRef.role === 'relay' ? 3 : 0));
+    const baseHr = isNum(rxRef.heightM) ? rxRef.heightM : (rxRef.role === 'server' ? 10 : (rxRef.role === 'relay' ? 5 : 1.2));
+    const rxElevBonus = (currentTerrain && isNum(rxRef.x) && isNum(rxRef.y))
+      ? Math.max(0, sampleTerrainElevation(currentTerrain, rxRef.x, rxRef.y) - currentTerrain.minElev)
+      : 0;
+    const hr_m = baseHr + rxElevBonus;
+    const rangeM = calcLinkRangeMeters({
+      sf: lora.sf,
+      bw: lora.bw,
+      txDbm,
+      txGainDbi,
+      rxGainDbi,
+      fMHz,
+      model: propagationModel,
+      ht_m,
+      hr_m,
+      fadeMarginDb: 0
+    });
+    if (rangeM > maxRangeM) maxRangeM = rangeM;
+  }
+
+  if (maxRangeM <= 0) {
+    maxRangeM = calcLinkRangeMeters({
+      sf: lora.sf,
+      bw: lora.bw,
+      txDbm,
+      txGainDbi,
+      rxGainDbi: 0,
+      fMHz,
+      model: propagationModel,
+      ht_m,
+      hr_m: 1.2,
+      fadeMarginDb: 0
+    });
+  }
+
+  const px = maxRangeM / Math.max(0.0001, metersPerPixel);
+  return clamp(px, 10, 200000);
+}
+
+function emitWave(source, type = "DATA", data = null, origin = null, ttl = maxRetrans) {
+  const startTime = performance.now();
+  const payloadBytes = type === 'ACK' ? 12 : 20;
+  const toaMs = loraTimeOnAirMs(lora.sf, lora.bw, lora.cr, payloadBytes);
+
+  if (enforceDutyCycle && startTime < (source.dutyBlockedUntil || 0)) {
+    const waitS = ((source.dutyBlockedUntil - startTime) / 1000).toFixed(1);
+    stats.dutyCycleDrops++;
+    statsDirty = true;
+    log(`${source.id} TX blocked by EU868 1% duty-cycle (${waitS}s remaining).`);
+    return false;
+  }
+
+  source.dutyBlockedUntil = startTime + toaMs * 99;
+
+  const startAlpha = (source && typeof source.txPower === 'number') ? clamp(source.txPower, 0.2, 2) : 1;
+  const maxR = computeVisualMaxRadiusPx(source, type, origin);
+  const payload = data || createData(source, toaMs);
+  const txPowerDbm = isNum(source?.txPowerDbm) ? source.txPowerDbm : txDbmDefault;
+  const role = source?.role || (source === server ? 'server' : 'hive');
+  const heightM = isNum(source?.heightM) ? source.heightM : (role === 'server' ? 10 : (role === 'relay' ? 5 : 1.2));
+  const antennaGainDbi = isNum(source?.antennaGainDbi) ? source.antennaGainDbi : (role === 'server' ? 5 : (role === 'relay' ? 3 : 0));
+
+  const w = {
+    x: source.x,
+    y: source.y,
+    r: 0,
+    rPrev: 0,
+    alpha: startAlpha,
+    startAlpha,
+    txPowerDbm,
+    role,
+    heightM,
+    antennaGainDbi,
+    toaMs,
+    type,
+    data: payload,
+    origin: origin || source.id,
+    emitterId: source.id,
+    hit: {},
+    ttl,
+    alphaSectors: new Array(SECTORS).fill(1),
+    pathMeters: new Float32Array(SECTORS),
+    opticalDepth: new Float32Array(SECTORS),
+    maxRadius: maxR,
+    startTime,
+    lastUpdateTime: startTime
+  };
+
   waves.push(w);
-  log(`${source.id} emits ${type} seq:${data?data.seq:''} TTL=${ttl} visualRange≈${(w.maxRadius*metersPerPixel)|0} m`);
+  log(`${source.id} emits ${type} seq:${payload.seq ?? ''} TTL=${ttl} range≈${(w.maxRadius * metersPerPixel) | 0} m (ToA ${toaMs.toFixed(1)}ms)`);
+  return true;
 }
 
 // --- Update ---
-function updateWaves(){
+function updateWaves() {
   const defaultRange = getRange();
   const currentTime = performance.now();
+  const HIT_TOLERANCE_PX = 1.5;
+
+  // Flush queued relay/ACK transmissions whose CAD backoff expired
+  if (pendingRelays.length > 0) {
+    const remaining = [];
+    for (const pr of pendingRelays) {
+      if (currentTime >= pr.emitAt) {
+        emitWave(pr.source, pr.type, pr.data, pr.origin, pr.ttl);
+      } else {
+        remaining.push(pr);
+      }
+    }
+    pendingRelays = remaining;
+  }
+
   waves = waves.filter(o => {
-    const cap = o.maxRadius ?? getRange();
     const elapsed = currentTime - o.startTime;
     const progress = elapsed / WAVE_DURATION_MS;
-    
-    // Remove waves that have exceeded their lifespan or are completely attenuated
-    const isAlive = (realistic ? (progress < 1.1) : (o.alpha > 0)) && (o.ttl >= 0);
-    return isAlive;
+    if (o.ttl < 0) return false;
+    return realistic ? (progress < 1.1) : (progress < 1.0 && o.alpha > 0.001);
   });
-  for (const o of waves){
+
+  const rxNodes = relays.length > 0 ? [...relays, ...hives] : hives;
+
+  for (const o of waves) {
     const cap = o.maxRadius ?? defaultRange;
-    const currentTime = performance.now();
-    
-    // Calculate progressive acceleration (0 to 1 over 10 seconds)
     const elapsed = currentTime - o.startTime;
-    const progress = Math.min(1, elapsed / WAVE_DURATION_MS);
-    
-    // Acceleration function with extremely gentle start
-    let easedProgress;
-    if (progress < 0.2) { // First 2 seconds: extremely slow growth
-      easedProgress = progress * 0.05; // Ultra gentle at the beginning
-    } else if (progress < 0.6) {
-      // Gradual acceleration phase
-      const adjustedProgress = (progress - 0.2) / 0.4;
-      easedProgress = 0.01 + 0.39 * Math.pow(adjustedProgress, 4);
-    } else {
-      // Final phase: smooth completion
-      const adjustedProgress = (progress - 0.6) / 0.4;
-      easedProgress = 0.4 + 0.6 * (1 - Math.pow(1 - adjustedProgress, 1.2));
-    }
-    
-    // New radius based on progress
+    const progress = Math.min(1.1, elapsed / WAVE_DURATION_MS);
+    const easedProgress = waveEaseProgress(Math.min(1, progress));
+
     o.r = Math.min(cap, cap * easedProgress);
-    
+
     if (realistic) {
-      // Distance-based fade (remains > 0 until cap)
-      o.alpha = Math.max(0.05, 1 - (o.r / cap));
+      o.alpha = progress <= 1
+        ? Math.max(0.12, 1 - 0.85 * (o.r / cap))
+        : Math.max(0, 0.12 * (1 - (progress - 1) / 0.1));
     } else {
-      // In non-realistic mode, keep the old attenuation logic
-      const deltaTime = currentTime - (o.lastUpdateTime || currentTime);
-      o.alpha = Math.max(0, o.alpha - attenuation * (deltaTime / 16.67)); // normalized for 60fps
+      o.alpha = o.startAlpha * Math.max(0, 1 - (o.r / cap));
     }
-    
     o.lastUpdateTime = currentTime;
 
+    // Incremental visual attenuation across annulus [r0, r1]
+    const r0 = o.rPrev || 0;
+    const r1 = o.r;
+    o.rPrev = r1;
 
-    // v1.3.0: Cumulative attenuation model (conditional)
-    if (useCumulativeAttenuation) {
-      const r0 = o.rPrev || 0;
-      const r1 = o.r;
-      o.rPrev = r1;
-      
-      if (r1 > r0) {
-      // Find obstacles intersecting the annulus between r0 and r1
-      const annulusBounds = {
-        minX: o.x - r1, minY: o.y - r1,
-        maxX: o.x + r1, maxY: o.y + r1
-      };
-      const nearbyObstacles = spatialIndex.query(annulusBounds);
-      
-      for (const ob of nearbyObstacles) {
-        // Calculate incremental path lengths through obstacles
-        let deltaLenPx = 0;
-        
-        if (ob.type === 'polygon') {
-          // Simplified polygon intersection - estimate as average diameter
-          const bounds = ob.bounds;
-          const avgDiameter = Math.sqrt((bounds.maxX - bounds.minX) * (bounds.maxY - bounds.minY));
-          
-          // Check if annulus intersects polygon bounds  
-          const centerDist = Math.hypot((ob.bounds.minX + ob.bounds.maxX)/2 - o.x, (ob.bounds.minY + ob.bounds.maxY)/2 - o.y);
-          if (r1 >= centerDist - avgDiameter/2) {
-            deltaLenPx = avgDiameter * 0.5; // Rough estimate
-          }
-        } else {
-          // Circular obstacle: precise chord length calculation
-          deltaLenPx = estimateDeltaChordLengthPx(ob, o.x, o.y, r0, r1);
-        }
-        
-        if (deltaLenPx > 0) {
-          const deltaLenM = deltaLenPx * metersPerPixel;
-          const k = ob.k || ob.absorption || getMaterialAlpha(ob.material || 'default');
-          const sectors = sectorsHitByObstacle(ob, o);
-          const sharePerSector = deltaLenM / sectors.length;
-          
-          // Add cumulative path length to affected sectors
-          for (const s of sectors) {
-            o.pathMeters[s] += sharePerSector;
-          }
-        }
-      }
-      
-      // Recompute attenuation from cumulative path lengths - v1.3.3 dual alpha
-      for (let s = 0; s < SECTORS; s++) {
-        const L = o.pathMeters[s];
-        const k = 0.25; // Average attenuation coefficient
-        const dB = Math.min(MAX_OBSTACLE_DB, 8.686 * k * L);
-        const linearFactor = Math.pow(10, -dB / 10);
-        o.alphaPhysical[s] = linearFactor;                    // Physical (unclamped) for RX
-        o.alphaSectors[s] = Math.max(ALPHA_MIN, linearFactor); // Visual (clamped) for rendering
-      }
-      } // Close r1 > r0 condition
-    } else {
-      // Legacy attenuation model (v1.2.0 fallback) - Fixed v1.3.2 to avoid *= repetition
-      const waveRadius = o.r;
-      const waveBounds = {
-        minX: o.x - waveRadius, minY: o.y - waveRadius,
-        maxX: o.x + waveRadius, maxY: o.y + waveRadius
-      };
-      const nearbyObstacles = spatialIndex.query(waveBounds);
-      
-      // Initialize path lengths if not present (legacy compatibility)
-      if (!o.pathMeters) {
-        o.pathMeters = new Float32Array(SECTORS).fill(0);
-      }
-      
-      for (const ob of nearbyObstacles) {
-        if (o.obstacleApplied.has(ob.id)) continue;
-        
-        const k = ob.k || ob.absorption || getMaterialAlpha(ob.material || 'default');
-        const d_meters = (ob.radius || 10) * metersPerPixel; // Convert once
-        
-        if (ob.type === 'polygon') {
-          // Simple approximation for polygons in legacy mode
-          for (let i = 0; i < SECTORS; i++) {
-            o.pathMeters[i] += d_meters * 0.5; // Rough estimate
-          }
-        } else {
-          const d = dist(o, ob);
-          if (d > 1e-6 && o.r >= d - ob.radius) {
-            const th = angle(o.x, o.y, ob.x, ob.y);
-            const sinArg = Math.min(1, Math.max(-1, ob.radius / d));
-            const half = Math.asin(sinArg);
-            const chordApprox = ob.radius * 2; // Diameter approximation
-            for (const i of sectorRange(th - half, th + half)) {
-              o.pathMeters[i] += chordApprox * metersPerPixel;
+    if (r1 > r0) {
+      const nearbyObstacles = spatialIndex.queryAnnulus(o.x, o.y, r0, r1);
+      for (let oi = 0; oi < nearbyObstacles.length; oi++) {
+        const ob = nearbyObstacles[oi];
+        const k = getObstacleAlpha(ob);
+        const span = obstacleAngularSpan(ob, o.x, o.y);
+        const sectors = span.fullCircle
+          ? ALL_SECTORS
+          : sectorRange(span.minAngle, span.maxAngle, SECTORS);
+        let hitAny = false;
+
+        for (let si = 0; si < sectors.length; si++) {
+          const s = sectors[si];
+          const deltaLenPx = rayObstaclePathLength(o.x, o.y, SECTOR_COS[s], SECTOR_SIN[s], r0, r1, ob);
+          if (deltaLenPx > 0) {
+            hitAny = true;
+            const deltaLenM = deltaLenPx * metersPerPixel;
+            o.pathMeters[s] += deltaLenM;
+            if (useCumulativeAttenuation) {
+              o.opticalDepth[s] += k * deltaLenM;
+            } else {
+              const fullLenPx = rayObstaclePathLength(o.x, o.y, SECTOR_COS[s], SECTOR_SIN[s], 0, r1, ob);
+              o.opticalDepth[s] = Math.max(o.opticalDepth[s], k * fullLenPx * metersPerPixel);
             }
           }
         }
-        o.obstacleApplied.add(ob.id);
-      }
-      
-      // Recompute alphas from total path lengths (fixes v1.3.2 *= bug) - v1.3.3 dual alpha
-      for (let s = 0; s < SECTORS; s++) {
-        const L = o.pathMeters[s];
-        const k = 0.25; // Default coefficient for legacy mode
-        const dB = Math.min(MAX_OBSTACLE_DB, 8.686 * k * L);
-        const linearFactor = Math.pow(10, -dB / 10);
-        o.alphaPhysical[s] = linearFactor;                    // Physical (unclamped) for RX
-        o.alphaSectors[s] = Math.max(ALPHA_MIN, linearFactor); // Visual (clamped) for rendering
-      }
-    }
 
-    // v1.3.3: Unified RX function with physical alpha and sector interpolation
-    function canReceive(target, waveType = o.type) {
-      const source = resolveNode(o.emitterId) || {txPowerDbm: txDbmDefault, x: o.x, y: o.y};
-      
-      // v1.3.3: Use standardized angle helper (wave center -> target)
-      const th = angleFromWaveTo(target.x, target.y, o);
-      
-      // v1.3.3: Interpolate physical alpha between sectors for smooth boundaries
-      const alphaPhys = interpolateSectorAlpha(th, o.alphaPhysical, SECTORS);
-      
-      if (realistic) {
-        // Realistic mode: full RF calculation with physical alpha
-        const d_px = Math.hypot(target.x - o.x, target.y - o.y);
-        const d_m = Math.max(1e-3, d_px * metersPerPixel);
-        const fspl_dB = fsplDb(d_m, fMHz);
-        const lossObs_dB = alphaPhys < 1e-6 ? 60 : -10 * Math.log10(Math.max(1e-6, alphaPhys));
-        const txDbm = isNum(source.txPowerDbm) ? source.txPowerDbm : txDbmDefault;
-        const rx_dBm = txDbm - fspl_dB - lossObs_dB;
-        const sens_dBm = loraSensitivityDbm(lora.sf, lora.bw);
-        const canRx = rx_dBm >= sens_dBm;
-        
-        // Debug logging when enabled
-        if (DEBUG_ANGLE) {
-          debugRxDecision(waveType, source, target, th, alphaPhys, d_m, fspl_dB, lossObs_dB, txDbm, sens_dBm, canRx);
+        if (!hitAny && !span.fullCircle) {
+          const cUx = Math.cos(span.centerAngle);
+          const cUy = Math.sin(span.centerAngle);
+          const deltaLenPx = rayObstaclePathLength(o.x, o.y, cUx, cUy, r0, r1, ob);
+          if (deltaLenPx > 0) {
+            const s = sectorIndexFromAngle(span.centerAngle, SECTORS);
+            const deltaLenM = deltaLenPx * metersPerPixel;
+            o.pathMeters[s] += deltaLenM;
+            if (useCumulativeAttenuation) {
+              o.opticalDepth[s] += k * deltaLenM;
+            } else {
+              const fullLenPx = rayObstaclePathLength(o.x, o.y, cUx, cUy, 0, r1, ob);
+              o.opticalDepth[s] = Math.max(o.opticalDepth[s], k * fullLenPx * metersPerPixel);
+            }
+          }
         }
-        
-        return canRx;
-      } else {
-        // Visual mode: threshold-based with physical alpha
-        const rxT = getRxThresh();
-        const eff = o.alpha * alphaPhys; // Use physical alpha, not visual!
-        return eff >= rxT;
+      }
+
+      for (let s = 0; s < SECTORS; s++) {
+        const dB = Math.min(MAX_OBSTACLE_DB, NEPER_TO_DB * o.opticalDepth[s]);
+        o.alphaSectors[s] = Math.max(ALPHA_MIN, Math.pow(10, -dB / 20));
       }
     }
 
-    // v1.3.3: Epsilon tolerance for robust hit-testing
-    const HIT_TOLERANCE_PX = 1.5; // Prevent floating-point precision issues
-
-    // server receive - v1.3.3: with epsilon tolerance
-    if (o.type==='DATA' && dist(o,server) <= o.r + HIT_TOLERANCE_PX && !o.hit[server.id]){
-      if (canReceive(server, 'DATA')){
-        o.hit[server.id]=true;
-        const k=keyOS(o.origin,o.data.seq);
-        if (!serverSeen.has(k)){
-          serverSeen.add(k); stats.dataDelivered++; statsDirty=true;
+    // Server RX
+    if (o.type === 'DATA' && dist(o, server) <= o.r + HIT_TOLERANCE_PX && !o.hit[server.id]) {
+      o.hit[server.id] = true;
+      const rxRes = canReceive(o, server);
+      if (rxRes.ok) {
+        const k = keyOS(o.origin, o.data.seq);
+        if (!serverSeen.has(k)) {
+          serverSeen.add(k);
+          stats.dataDelivered++;
+          statsDirty = true;
+          stateDirty = true;
           log(`${server.id} received DATA seq:${o.data.seq} from ${o.origin}`);
-          const hopsUsed = (o.data && typeof o.data.hops==='number')? o.data.hops : (maxRetrans - o.ttl);
-          emitWave(server,'ACK',o.data,o.origin,Math.max(1,hopsUsed));
-        } else { stats.dupIgnored++; statsDirty=true; }
-      } else { o.hit[server.id]=true; stats.shadowDrops++; statsDirty=true; }
+          const hopsUsed = (o.data && typeof o.data.hops === 'number') ? o.data.hops : (maxRetrans - o.ttl);
+          const ackToaMs = loraTimeOnAirMs(lora.sf, lora.bw, lora.cr, 12);
+          const ackData = { ...o.data, radioTimeMs: (o.data?.radioTimeMs || 0) + 40 + ackToaMs };
+          pendingRelays.push({
+            source: server,
+            type: 'ACK',
+            data: ackData,
+            origin: o.origin,
+            ttl: Math.max(1, hopsUsed),
+            emitAt: currentTime + 40,
+            backoffMs: 40
+          });
+        } else {
+          stats.dupIgnored++;
+          statsDirty = true;
+        }
+      } else {
+        if (rxRes.reason === 'collision') stats.collisionDrops++;
+        else stats.shadowDrops++;
+        statsDirty = true;
+      }
     }
 
-    // hives
-    for (const h of hives){
-      if (dist(o,h) <= o.r + HIT_TOLERANCE_PX && !o.hit[h.id]){
-        if (o.emitterId && h.id===o.emitterId){ o.hit[h.id]=true; continue; }
-        if (!canReceive(h, o.type)){ o.hit[h.id]=true; stats.shadowDrops++; statsDirty=true; continue; }
-
-        o.hit[h.id]=true;
-        h.seenData ||= new Set(); h.seenAck ||= new Set(); h.ackPulses ||= [];
-
-        if (o.type==='DATA' && h.id!==o.origin){
-          const dk=keyOS(o.origin,o.data.seq);
-          if (!h.seenData.has(dk)){
-            h.seenData.add(dk);
-            if (o.ttl>0){
-              stats.relaysData++; statsDirty=true;
-              const nd={...o.data, hops:(o.data?.hops??0)+1};
-              emitWave(h,'DATA',nd,o.origin,o.ttl-1);
-            } else stats.ttlDrops++, statsDirty=true;
-          } else stats.dupIgnored++, statsDirty=true;
+    // Relays & Hives RX
+    for (const node of rxNodes) {
+      if (dist(o, node) <= o.r + HIT_TOLERANCE_PX && !o.hit[node.id]) {
+        if (o.emitterId && node.id === o.emitterId) {
+          o.hit[node.id] = true;
+          continue;
+        }
+        o.hit[node.id] = true;
+        const rxRes = canReceive(o, node);
+        if (!rxRes.ok) {
+          if (rxRes.reason === 'collision') stats.collisionDrops++;
+          else stats.shadowDrops++;
+          statsDirty = true;
+          continue;
         }
 
-        if (o.type==='ACK'){
-          const ak=keyOS(o.origin,o.data.seq);
-          if (h.id===o.origin){
-            // This ACK is for the original sender - consume it, don't relay
-            if (!h.seenAck.has(ak)){
-              h.seenAck.add(ak);
-              h.ackPulses.push({seq:o.data.seq,t:performance.now()});
-              const t0 = emittedAt.get(ak); if (t0){ stats.latencySumMs += (performance.now()-t0); emittedAt.delete(ak); }
-              stats.deliveries++; stats.totalHops += (o.data?.hops??0); stats.originAcked++; statsDirty=true;
-              log(`${h.id} received its ACK seq:${o.data.seq} from ${server.id}.`);
+        node.seenData ||= new Set();
+        node.seenAck ||= new Set();
+        node.ackPulses ||= [];
+
+        if (o.type === 'DATA' && node.id !== o.origin) {
+          if (!node.canRelay) continue; // Non-relaying battery hive ignores DATA intended for server
+          const dk = keyOS(o.origin, o.data.seq);
+          if (!node.seenData.has(dk)) {
+            node.seenData.add(dk);
+            if (o.ttl > 0) {
+              stats.relaysData++;
+              statsDirty = true;
+              const backoffMs = 80 + Math.random() * 180;
+              const fwdToaMs = loraTimeOnAirMs(lora.sf, lora.bw, lora.cr, 20);
+              const nd = {
+                ...o.data,
+                hops: (o.data?.hops ?? 0) + 1,
+                radioTimeMs: (o.data?.radioTimeMs || 0) + backoffMs + fwdToaMs
+              };
+              pendingRelays.push({
+                source: node,
+                type: 'DATA',
+                data: nd,
+                origin: o.origin,
+                ttl: o.ttl - 1,
+                emitAt: currentTime + backoffMs,
+                backoffMs
+              });
+            } else {
+              stats.ttlDrops++;
+              statsDirty = true;
             }
-          } else if (o.ttl>0){
-            // This ACK is for someone else - relay it if we haven't seen it before
-            if (!h.seenAck.has(ak)){
-              h.seenAck.add(ak);
-              stats.relaysAck++; statsDirty=true;
-              emitWave(h,'ACK',o.data,o.origin,o.ttl-1);
+          } else {
+            stats.dupIgnored++;
+            statsDirty = true;
+          }
+        }
+
+        if (o.type === 'ACK') {
+          const ak = keyOS(o.origin, o.data.seq);
+          if (node.id === o.origin) {
+            if (!node.seenAck.has(ak)) {
+              node.seenAck.add(ak);
+              node.ackPulses.push({ seq: o.data.seq, t: currentTime });
+              const t0 = emittedAt.get(ak);
+              if (t0 !== undefined) {
+                stats.latencySumMs += (currentTime - t0);
+                emittedAt.delete(ak);
+              }
+              stats.radioRttSumMs += (o.data?.radioTimeMs || 0);
+              stats.deliveries++;
+              stats.totalHops += (o.data?.hops ?? 0);
+              stats.originAcked++;
+              statsDirty = true;
+              log(`${node.id} received its ACK seq:${o.data.seq} (radio RTT ≈ ${(o.data?.radioTimeMs || 0).toFixed(0)} ms).`);
+            }
+          } else if (node.canRelay && o.ttl > 0) {
+            if (!node.seenAck.has(ak)) {
+              node.seenAck.add(ak);
+              stats.relaysAck++;
+              statsDirty = true;
+              const backoffMs = 80 + Math.random() * 180;
+              const ackToaMs = loraTimeOnAirMs(lora.sf, lora.bw, lora.cr, 12);
+              const nd = {
+                ...o.data,
+                radioTimeMs: (o.data?.radioTimeMs || 0) + backoffMs + ackToaMs
+              };
+              pendingRelays.push({
+                source: node,
+                type: 'ACK',
+                data: nd,
+                origin: o.origin,
+                ttl: o.ttl - 1,
+                emitAt: currentTime + backoffMs,
+                backoffMs
+              });
             }
           }
         }
@@ -803,195 +1643,529 @@ function updateWaves(){
 }
 
 // --- Rendering ---
-function drawGrid(){
-  ctx.strokeStyle='rgba(0,0,0,0.05)'; ctx.lineWidth=1;
-  const stepWorld=100, stepScreen=stepWorld*camera.scale;
-  if (stepScreen<25) return;
-  const startX=Math.floor(camera.x/stepWorld)*stepWorld;
-  const startY=Math.floor(camera.y/stepWorld)*stepWorld;
-  const endX=camera.x + canvas.width/camera.scale;
-  const endY=camera.y + canvas.height/camera.scale;
-  for (let x=startX;x<=endX;x+=stepWorld){ const s=w2s(x,0); ctx.beginPath(); ctx.moveTo(s.x,0); ctx.lineTo(s.x,canvas.height); ctx.stroke(); }
-  for (let y=startY;y<=endY;y+=stepWorld){ const s=w2s(0,y); ctx.beginPath(); ctx.moveTo(0,s.y); ctx.lineTo(canvas.width,s.y); ctx.stroke(); }
-}
-function drawStatic(){
-  ctx.clearRect(0,0,canvas.width,canvas.height);
-  drawGrid();
+function drawBasemapTiles() {
+  if (!geoRef.enabled || geoRef.basemap === 'none' || !tileCache) return false;
+  const layer = BASEMAP_LAYERS[geoRef.basemap];
+  if (!layer || !layer.url) return false;
 
-  // measurement line
-  if (measurePts.length){
-    ctx.strokeStyle='rgba(0,0,0,0.6)'; ctx.lineWidth=2*camera.scale;
-    ctx.beginPath(); const a=w2s(measurePts[0].x,measurePts[0].y); ctx.moveTo(a.x,a.y);
-    const b = measurePts[1] ? w2s(measurePts[1].x,measurePts[1].y) : null;
-    const m = b || w2s(lastMouseWorld.x,lastMouseWorld.y);
-    ctx.lineTo(m.x,m.y); ctx.stroke();
-    if (measurePts.length===2){
-      const mid = {x:(measurePts[0].x+measurePts[1].x)/2, y:(measurePts[0].y+measurePts[1].y)/2};
-      const ms=w2s(mid.x,mid.y);
-      ctx.fillStyle='rgba(0,0,0,0.7)'; ctx.font=`${12*camera.scale}px sans-serif`;
-      ctx.fillText(measureResult.textContent || '', ms.x+6, ms.y-6);
+  const vp = getViewport();
+  const nw = xyToLL(vp.minX, vp.minY, geoRef.originLat, geoRef.originLon, metersPerPixel);
+  const se = xyToLL(vp.maxX, vp.maxY, geoRef.originLat, geoRef.originLon, metersPerPixel);
+  const north = clamp(nw.lat, -85, 85);
+  const south = clamp(se.lat, -85, 85);
+  if (north <= south) return false;
+
+  const cosLat = Math.max(0.1, Math.cos((geoRef.originLat * Math.PI) / 180));
+  const groundMpp = metersPerPixel / Math.max(0.001, camera.scale);
+  let z = clamp(Math.round(Math.log2((156543.03392 * cosLat) / Math.max(0.05, groundMpp))), 4, layer.maxZoom);
+
+  let minTx, maxTx, minTy, maxTy, nTiles;
+  for (;;) {
+    nTiles = Math.pow(2, z);
+    const tNW = latLonToTile(north, nw.lon, z);
+    const tSE = latLonToTile(south, se.lon, z);
+    minTx = Math.floor(tNW.x);
+    maxTx = Math.floor(tSE.x);
+    minTy = clamp(Math.floor(tNW.y), 0, nTiles - 1);
+    maxTy = clamp(Math.floor(tSE.y), 0, nTiles - 1);
+    const cnt = (maxTx - minTx + 1) * (maxTy - minTy + 1);
+    if (cnt <= 49 || z <= 4) break;
+    z--;
+  }
+
+  ctx.save();
+  ctx.globalAlpha = clamp(geoRef.basemapOpacity ?? 0.72, 0.05, 1);
+  ctx.imageSmoothingEnabled = true;
+  for (let ty = minTy; ty <= maxTy; ty++) {
+    for (let tx = minTx; tx <= maxTx; tx++) {
+      const img = tileCache.getTile(geoRef.basemap, z, tx, ty);
+      if (!img) continue;
+      const cNW = tileToLatLon(tx, ty, z);
+      const cSE = tileToLatLon(tx + 1, ty + 1, z);
+      const xyNW = llToXY(cNW.lat, cNW.lon, geoRef.originLat, geoRef.originLon, metersPerPixel);
+      const xySE = llToXY(cSE.lat, cSE.lon, geoRef.originLat, geoRef.originLon, metersPerPixel);
+      const pNW = w2s(xyNW.x, xyNW.y);
+      const pSE = w2s(xySE.x, xySE.y);
+      const wPx = pSE.x - pNW.x;
+      const hPx = pSE.y - pNW.y;
+      if (wPx > 0.5 && hPx > 0.5) {
+        ctx.drawImage(img, pNW.x, pNW.y, wPx + 0.6, hPx + 0.6);
+      }
+    }
+  }
+  ctx.restore();
+  return true;
+}
+
+function drawGrid(subtle = false) {
+  ctx.strokeStyle = subtle ? 'rgba(0,0,0,0.03)' : 'rgba(0,0,0,0.05)';
+  ctx.lineWidth = 1;
+  const stepWorld = 100, stepScreen = stepWorld * camera.scale;
+  if (stepScreen < 25) return;
+  const startX = Math.floor(camera.x / stepWorld) * stepWorld;
+  const startY = Math.floor(camera.y / stepWorld) * stepWorld;
+  const endX = camera.x + viewWidth / camera.scale;
+  const endY = camera.y + viewHeight / camera.scale;
+  for (let x = startX; x <= endX; x += stepWorld) {
+    const s = w2s(x, 0);
+    ctx.beginPath(); ctx.moveTo(s.x, 0); ctx.lineTo(s.x, viewHeight); ctx.stroke();
+  }
+  for (let y = startY; y <= endY; y += stepWorld) {
+    const s = w2s(0, y);
+    ctx.beginPath(); ctx.moveTo(0, s.y); ctx.lineTo(viewWidth, s.y); ctx.stroke();
+  }
+}
+
+function drawStatic() {
+  if (networkDirty) recomputeNetwork();
+  if (showCoverage && coverageDirty) {
+    const isInteracting = !!(currentDrag || panning || emptyPanCandidate?.moved || pinchState);
+    updateCoverageCanvas(isInteracting);
+  }
+
+  ctx.setTransform(viewDpr, 0, 0, viewDpr, 0, 0);
+  ctx.clearRect(0, 0, viewWidth, viewHeight);
+  const hasMap = drawBasemapTiles();
+  drawGrid(hasMap);
+
+  // Shaded DEM hillshade & contour lines overlay
+  if (currentTerrain && geoRef.showHillshade && hillshadeCanvas.width > 0 && hillshadeCanvas.height > 0) {
+    const tl = w2s(currentTerrain.minX, currentTerrain.minY);
+    const br = w2s(currentTerrain.maxX, currentTerrain.maxY);
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.globalAlpha = hasMap ? 0.55 : 0.85;
+    ctx.drawImage(hillshadeCanvas, tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+    ctx.restore();
+  }
+
+  // Coverage heatmap overlay
+  if (showCoverage && covBounds && covCanvas.width > 0 && covCanvas.height > 0) {
+    const tl = w2s(covBounds.minX, covBounds.minY);
+    const wPx = (covBounds.maxX - covBounds.minX) * camera.scale;
+    const hPx = (covBounds.maxY - covBounds.minY) * camera.scale;
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(covCanvas, tl.x, tl.y, wPx, hPx);
+    ctx.restore();
+  }
+
+  // Measurement line
+  if (measurePts.length) {
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+    ctx.lineWidth = Math.max(1, 2 * camera.scale);
+    ctx.beginPath();
+    const a = w2s(measurePts[0].x, measurePts[0].y);
+    ctx.moveTo(a.x, a.y);
+    const b = measurePts[1] ? w2s(measurePts[1].x, measurePts[1].y) : null;
+    const m = b || w2s(lastMouseWorld.x, lastMouseWorld.y);
+    ctx.lineTo(m.x, m.y);
+    ctx.stroke();
+    if (measurePts.length === 2) {
+      const mid = { x: (measurePts[0].x + measurePts[1].x) / 2, y: (measurePts[0].y + measurePts[1].y) / 2 };
+      const ms = w2s(mid.x, mid.y);
+      ctx.fillStyle = 'rgba(0,0,0,0.75)';
+      ctx.font = `${clamp(12 * camera.scale, 10, 16)}px sans-serif`;
+      ctx.fillText(measureResult.textContent || '', ms.x + 6, ms.y - 6);
     }
   }
 
-  // obstacles (optimized rendering with spatial culling)
+  // Obstacles (BVH viewport culling + world-space Path2D cache)
   const viewport = getViewport();
   const visibleObstacles = spatialIndex.query(viewport);
-  
-  for (const ob of visibleObstacles){
-    // Skip tiny obstacles when zoomed out (LOD)
-    const screenSize = ob.type === 'polygon' ? 
-      Math.min((ob.bounds.maxX - ob.bounds.minX), (ob.bounds.maxY - ob.bounds.minY)) * camera.scale :
-      ob.radius * 2 * camera.scale;
-    
-    if (screenSize < 2) continue; // Skip if smaller than 2px
-    
-    // Use material-based colors and transparency
-    const material = ob.material || 'concrete';
-    const materialColor = getMaterialColor(material);
-    const materialAlpha = getMaterialAlpha(material);
-    
-    // Convert hex color to RGB for rgba formatting
-    const hexToRgb = (hex) => {
-      const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
-      return result ? {
-        r: parseInt(result[1], 16),
-        g: parseInt(result[2], 16),
-        b: parseInt(result[3], 16)
-      } : {r: 102, g: 102, b: 102}; // Default gray
-    };
-    
-    const rgb = hexToRgb(materialColor);
-    const alpha = Math.max(0.3, Math.min(0.8, 0.4 + materialAlpha * 0.1)); // Base transparency
-    const strokeAlpha = Math.max(0.5, Math.min(1.0, alpha + 0.2));
-    
+  const labelFontPx = clamp(12 * camera.scale, 9, 15);
+
+  for (const ob of visibleObstacles) {
+    const obBounds = ob.type === 'polygon' ? (ob.bounds || getPolygonBounds(ob.points)) : null;
+    const screenSize = ob.type === 'polygon'
+      ? Math.min(obBounds.maxX - obBounds.minX, obBounds.maxY - obBounds.minY) * camera.scale
+      : ob.radius * 2 * camera.scale;
+
+    if (screenSize < 2) continue;
+
+    const material = ob.material || 'default';
+    const rgb = getMaterialRgb(material);
+    const matAlpha = getMaterialAlpha(material);
+    const fillAlpha = Math.max(0.3, Math.min(0.8, 0.4 + matAlpha * 0.1));
+    const strokeAlpha = Math.max(0.5, Math.min(1.0, fillAlpha + 0.2));
+
     if (ob.type === 'polygon') {
-      // Draw polygon obstacle with cached path for performance
-      ctx.beginPath();
-      const firstPoint = w2s(ob.points[0].x, ob.points[0].y);
-      ctx.moveTo(firstPoint.x, firstPoint.y);
-      for (let i = 1; i < ob.points.length; i++) {
-        const point = w2s(ob.points[i].x, ob.points[i].y);
-        ctx.lineTo(point.x, point.y);
+      const path = getPolygonPath2D(ob);
+      ctx.save();
+      ctx.scale(camera.scale, camera.scale);
+      ctx.translate(-camera.x, -camera.y);
+      ctx.fillStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${fillAlpha})`;
+      ctx.fill(path);
+      ctx.lineWidth = Math.max(1 / camera.scale, 1);
+      ctx.strokeStyle = `rgba(${Math.max(0, rgb[0] - 40)},${Math.max(0, rgb[1] - 40)},${Math.max(0, rgb[2] - 40)},${strokeAlpha})`;
+      ctx.stroke(path);
+
+      if (selected && selected.type === 'obstacle' && selected.ref === ob) {
+        ctx.lineWidth = Math.max(2 / camera.scale, 3);
+        ctx.strokeStyle = 'rgba(0,120,255,0.9)';
+        ctx.stroke(path);
       }
-      ctx.closePath();
-      ctx.fillStyle=`rgba(${rgb.r},${rgb.g},${rgb.b},${alpha})`;
-      ctx.fill();
-      ctx.lineWidth=Math.max(1,1*camera.scale);
-      ctx.strokeStyle=`rgba(${Math.max(0,rgb.r-40)},${Math.max(0,rgb.g-40)},${Math.max(0,rgb.b-40)},${strokeAlpha})`;
-      ctx.stroke();
-      
-      if (selected && selected.type==='obstacle' && selected.ref===ob){
-        ctx.lineWidth=Math.max(1,3*camera.scale);
-        ctx.strokeStyle='rgba(0,120,255,0.9)'; ctx.stroke();
-      }
-      
-      // Label with material name (only if obstacle is large enough)
+      ctx.restore();
+
       if (screenSize > 30) {
-        const centerX = (ob.bounds.minX + ob.bounds.maxX) / 2;
-        const centerY = (ob.bounds.minY + ob.bounds.maxY) / 2;
+        const centerX = (obBounds.minX + obBounds.maxX) * 0.5;
+        const centerY = (obBounds.minY + obBounds.maxY) * 0.5;
         const labelPos = w2s(centerX, centerY);
-        ctx.fillStyle='#000'; ctx.font=`${12*camera.scale}px sans-serif`; 
-        ctx.fillText(`Obs ${ob.id} (${MATERIALS[material]?.name || material})`, labelPos.x-50*camera.scale, labelPos.y-6*camera.scale);
+        ctx.fillStyle = '#000';
+        ctx.font = `${labelFontPx}px sans-serif`;
+        ctx.fillText(`Obs ${ob.id} (${MATERIALS[material]?.name || material})`, labelPos.x - 45, labelPos.y - 4);
       }
     } else {
-      // Draw circular obstacle
-      const s=w2s(ob.x,ob.y); const r=ob.radius*camera.scale;
-      ctx.beginPath(); ctx.arc(s.x,s.y,r,0,Math.PI*2);
-      ctx.fillStyle=`rgba(${rgb.r},${rgb.g},${rgb.b},${alpha})`;
+      const s = w2s(ob.x, ob.y);
+      const r = ob.radius * camera.scale;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, r, 0, TWO_PI);
+      ctx.fillStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${fillAlpha})`;
       ctx.fill();
-      ctx.lineWidth=Math.max(1,1*camera.scale);
-      ctx.strokeStyle=`rgba(${Math.max(0,rgb.r-40)},${Math.max(0,rgb.g-40)},${Math.max(0,rgb.b-40)},${strokeAlpha})`;
+      ctx.lineWidth = Math.max(1, 1 * camera.scale);
+      ctx.strokeStyle = `rgba(${Math.max(0, rgb[0] - 40)},${Math.max(0, rgb[1] - 40)},${Math.max(0, rgb[2] - 40)},${strokeAlpha})`;
       ctx.stroke();
-      if (selected && selected.type==='obstacle' && selected.ref===ob){
-        ctx.beginPath(); ctx.arc(s.x,s.y,r+4,0,Math.PI*2);
-        ctx.strokeStyle='rgba(0,120,255,0.9)'; ctx.lineWidth=Math.max(1,2*camera.scale); ctx.stroke();
+
+      if (selected && selected.type === 'obstacle' && selected.ref === ob) {
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, r + 4, 0, TWO_PI);
+        ctx.strokeStyle = 'rgba(0,120,255,0.9)';
+        ctx.lineWidth = Math.max(2, 2 * camera.scale);
+        ctx.stroke();
       }
-      
-      // Label (only if obstacle is large enough)
+
       if (screenSize > 30) {
-        ctx.fillStyle='#000'; ctx.font=`${12*camera.scale}px sans-serif`; 
-        ctx.fillText(`Obs ${ob.id} (${MATERIALS[material]?.name || material})`, s.x-r, s.y-r-6);
+        ctx.fillStyle = '#000';
+        ctx.font = `${labelFontPx}px sans-serif`;
+        ctx.fillText(`Obs ${ob.id} (${MATERIALS[material]?.name || material})`, s.x - r, s.y - r - 6);
       }
+    }
+  }
+
+  // Live RF Links Overlay
+  if (showLinks && networkAnalysis) {
+    for (const edge of networkAnalysis.activeEdges) {
+      const p1 = w2s(edge.fromNode.x, edge.fromNode.y);
+      const p2 = w2s(edge.toNode.x, edge.toNode.y);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      if (edge.status === 'reliable') {
+        ctx.strokeStyle = edge.isBackhaul ? 'rgba(13, 148, 136, 0.88)' : 'rgba(22, 163, 74, 0.85)';
+        ctx.lineWidth = edge.isBackhaul ? 2.5 : 2;
+      } else {
+        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = 'rgba(217, 119, 6, 0.88)';
+        ctx.lineWidth = 2;
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      const segLenPx = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      if (segLenPx > 55) {
+        const mx = (p1.x + p2.x) * 0.5;
+        const my = (p1.y + p2.y) * 0.5;
+        const terrDb = networkAnalysis.nodeStatus?.get(edge.toNode.id)?.linkToParent?.terrainLossDb || 0;
+        const txt = `+${edge.marginDb.toFixed(0)} dB${terrDb > 3 ? ' ⛰️' : ''}`;
+        ctx.save();
+        ctx.font = 'bold 10px sans-serif';
+        const tw = ctx.measureText(txt).width + 8;
+        ctx.fillStyle = 'rgba(255,255,255,0.9)';
+        ctx.strokeStyle = edge.status === 'reliable' ? 'rgba(22,163,74,0.45)' : 'rgba(217,119,6,0.55)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.rect(mx - tw / 2, my - 9, tw, 16);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = edge.status === 'reliable' ? '#166534' : '#92400e';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(txt, mx, my - 1);
+        ctx.restore();
+      }
+    }
+  }
+
+  // Suggested Relay Spot Markers (★1..★3)
+  if (suggestedRelays.length > 0) {
+    const tPulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.005);
+    for (let i = 0; i < suggestedRelays.length; i++) {
+      const sr = suggestedRelays[i];
+      const sp = w2s(sr.x, sr.y);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 16 + tPulse * 5, 0, TWO_PI);
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.78)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 11, 0, TWO_PI);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`★${i + 1}`, sp.x, sp.y + 0.5);
+
+      const altStr = currentTerrain ? `${sr.groundM.toFixed(0)}m` : '';
+      const rescueStr = sr.newlyReliableCount > 0 ? `+${sr.newlyReliableCount}` : '';
+      const subLabel = [altStr, rescueStr].filter(Boolean).join(' · ');
+      if (subLabel) {
+        ctx.font = '600 10px sans-serif';
+        const bw = ctx.measureText(subLabel).width + 8;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.fillRect(sp.x - bw / 2, sp.y + 14, bw, 15);
+        ctx.fillStyle = '#fef3c7';
+        ctx.fillText(subLabel, sp.x, sp.y + 21.5);
+      }
+      ctx.restore();
     }
   }
 
   // ACK halos
-  const now=performance.now(), pulseDuration=2000;
-  for (const h of hives){
-    if (!h.ackPulses) continue;
-    h.ackPulses = h.ackPulses.filter(p=>(now-p.t)<pulseDuration);
-    for (const p of h.ackPulses){
-      const k=Math.min(1,(now-p.t)/pulseDuration); const s=w2s(h.x,h.y);
-      ctx.beginPath(); ctx.arc(s.x,s.y,(14+10*k)*camera.scale,0,Math.PI*2);
-      ctx.strokeStyle=`rgba(0,200,0,${1-k})`; ctx.lineWidth=4*camera.scale; ctx.stroke();
+  const now = performance.now(), pulseDuration = 2000;
+  for (const n of [...relays, ...hives]) {
+    if (!n.ackPulses) continue;
+    n.ackPulses = n.ackPulses.filter(p => (now - p.t) < pulseDuration);
+    for (const p of n.ackPulses) {
+      const k = Math.min(1, (now - p.t) / pulseDuration);
+      const s = w2s(n.x, n.y);
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, Math.max(6, (14 + 10 * k) * camera.scale), 0, TWO_PI);
+      ctx.strokeStyle = `rgba(0,200,0,${1 - k})`;
+      ctx.lineWidth = Math.max(1.5, 4 * camera.scale);
+      ctx.stroke();
     }
   }
 
-  // hives
-  for (const h of hives){
-    const s=w2s(h.x,h.y);
-    ctx.fillStyle='green'; ctx.beginPath(); ctx.arc(s.x,s.y,10*camera.scale,0,Math.PI*2); ctx.fill();
-    if (selected && selected.type==='hive' && selected.ref===h){
-      ctx.beginPath(); ctx.arc(s.x,s.y,14*camera.scale,0,Math.PI*2);
-      ctx.strokeStyle='rgba(0,120,255,0.9)'; ctx.lineWidth=2*camera.scale; ctx.stroke();
+  // Relays (teal rotated diamond)
+  const relayScreenR = Math.max(6, 11 * camera.scale);
+  for (const r of relays) {
+    const s = w2s(r.x, r.y);
+    const st = networkAnalysis?.nodeStatus?.get(r.id)?.status;
+
+    if (st === 'offline' || st === 'marginal') {
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, relayScreenR + 5, 0, TWO_PI);
+      ctx.strokeStyle = st === 'offline' ? '#dc2626' : '#d97706';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
     }
-    ctx.fillStyle='#000'; ctx.font=`${12*camera.scale}px sans-serif`; ctx.fillText(`${h.id} (TX ${h.txPower?.toFixed?.(1) ?? 1})`, s.x-42*camera.scale, s.y-15*camera.scale);
+
+    ctx.fillStyle = '#0d9488';
+    ctx.beginPath();
+    ctx.moveTo(s.x, s.y - relayScreenR);
+    ctx.lineTo(s.x + relayScreenR, s.y);
+    ctx.lineTo(s.x, s.y + relayScreenR);
+    ctx.lineTo(s.x - relayScreenR, s.y);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, Math.max(2, relayScreenR * 0.28), 0, TWO_PI);
+    ctx.fill();
+
+    if (selected && selected.type === 'relay' && selected.ref === r) {
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, relayScreenR + Math.max(4, 5 * camera.scale), 0, TWO_PI);
+      ctx.strokeStyle = 'rgba(0,120,255,0.9)';
+      ctx.lineWidth = Math.max(2, 2.5 * camera.scale);
+      ctx.stroke();
+    }
+
+    if (st === 'offline') {
+      ctx.fillStyle = '#dc2626';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.fillText('!', s.x + relayScreenR + 4, s.y + 4);
+    }
+
+    if (camera.scale >= 0.08) {
+      const altSuffix = currentTerrain ? ` · ${sampleTerrainElevation(currentTerrain, r.x, r.y).toFixed(0)}m` : '';
+      ctx.fillStyle = '#0f172a';
+      ctx.font = `600 ${labelFontPx}px sans-serif`;
+      ctx.fillText(`${r.id} (${r.heightM ?? 5}m${altSuffix})`, s.x - 32, s.y - relayScreenR - 6);
+    }
   }
 
-  // server
-  const ss=w2s(server.x,server.y);
-  ctx.fillStyle='red'; ctx.beginPath(); ctx.arc(ss.x,ss.y,12*camera.scale,0,Math.PI*2); ctx.fill();
-  ctx.fillStyle='#000'; ctx.font=`${12*camera.scale}px sans-serif`; ctx.fillText(server.id, ss.x-40*camera.scale, ss.y-15*camera.scale);
+  // Hives
+  const hiveScreenR = Math.max(5, 10 * camera.scale);
+  for (const h of hives) {
+    const s = w2s(h.x, h.y);
+    const st = networkAnalysis?.nodeStatus?.get(h.id)?.status;
+
+    if (st === 'offline' || st === 'marginal') {
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, hiveScreenR + 4, 0, TWO_PI);
+      ctx.strokeStyle = st === 'offline' ? '#dc2626' : '#d97706';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.fillStyle = '#15803d';
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, hiveScreenR, 0, TWO_PI);
+    ctx.fill();
+
+    if (h.canRelay) {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, Math.max(2, hiveScreenR * 0.55), 0, TWO_PI);
+      ctx.stroke();
+    }
+
+    if (selected && selected.type === 'hive' && selected.ref === h) {
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, hiveScreenR + Math.max(3, 4 * camera.scale), 0, TWO_PI);
+      ctx.strokeStyle = 'rgba(0,120,255,0.9)';
+      ctx.lineWidth = Math.max(2, 2.5 * camera.scale);
+      ctx.stroke();
+    }
+    if (camera.scale >= 0.08) {
+      const altSuffix = currentTerrain ? ` · ${sampleTerrainElevation(currentTerrain, h.x, h.y).toFixed(0)}m` : '';
+      ctx.fillStyle = '#0f172a';
+      ctx.font = `${labelFontPx}px sans-serif`;
+      ctx.fillText(`${h.id} (${h.heightM ?? 1.2}m${altSuffix})`, s.x - 34, s.y - hiveScreenR - 6);
+    }
+  }
+
+  // Server
+  const serverScreenR = Math.max(6, 12 * camera.scale);
+  const ss = w2s(server.x, server.y);
+  ctx.fillStyle = '#dc2626';
+  ctx.beginPath();
+  ctx.arc(ss.x, ss.y, serverScreenR, 0, TWO_PI);
+  ctx.fill();
+  if (selected && selected.type === 'server') {
+    ctx.beginPath();
+    ctx.arc(ss.x, ss.y, serverScreenR + Math.max(4, 5 * camera.scale), 0, TWO_PI);
+    ctx.strokeStyle = 'rgba(0,120,255,0.9)';
+    ctx.lineWidth = Math.max(2, 2.5 * camera.scale);
+    ctx.stroke();
+  }
+  const srvAltSuffix = currentTerrain ? ` · ${sampleTerrainElevation(currentTerrain, server.x, server.y).toFixed(0)}m` : '';
+  ctx.fillStyle = '#0f172a';
+  ctx.font = `600 ${labelFontPx}px sans-serif`;
+  ctx.fillText(`${server.id} (${server.heightM ?? 10}m${srvAltSuffix})`, ss.x - 44, ss.y - serverScreenR - 6);
 }
-function drawWaves(){
-  for (const o of waves){
+
+function drawWaves() {
+  ctx.setTransform(viewDpr, 0, 0, viewDpr, 0, 0);
+  ctx.lineWidth = Math.max(1, 2 * camera.scale);
+  for (const o of waves) {
     const cap = o.maxRadius ?? getRange();
-    for (let i=0;i<SECTORS;i++){
-      // v1.3.1: Use standardized angle convention with TWO_PI
-      const a0 = i * TWO_PI / SECTORS;
-      const a1 = (i + 1) * TWO_PI / SECTORS;
-      
-      const eff = o.alpha * o.alphaSectors[i]; 
-      if (eff <= ALPHA_MIN) continue; // Skip extremely weak sectors (v1.3.2)
-      
-      const s = w2s(o.x, o.y);
-      ctx.beginPath(); 
-      // IMPORTANT: anticlockwise=false to keep standard CCW orientation
-      ctx.arc(s.x, s.y, Math.min(o.r, cap) * camera.scale, a0, a1, false);
-      ctx.strokeStyle = (o.type === 'DATA' ? `rgba(0,150,255,${eff})` : `rgba(255,165,0,${eff})`);
-      ctx.lineWidth = 2 * camera.scale; 
+    const s = w2s(o.x, o.y);
+    const radiusScreen = Math.min(o.r, cap) * camera.scale;
+    if (radiusScreen <= 0.5) continue;
+
+    for (let i = 0; i < SECTORS; i++) {
+      const a0 = i * SECTOR_RAD;
+      const a1 = (i + 1) * SECTOR_RAD;
+      const eff = o.alpha * o.alphaSectors[i];
+      if (eff <= 0.01) continue;
+
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, radiusScreen, a0, a1, false);
+      ctx.strokeStyle = o.type === 'DATA'
+        ? `rgba(0,150,255,${Math.min(1, eff)})`
+        : `rgba(255,165,0,${Math.min(1, eff)})`;
       ctx.stroke();
     }
   }
 }
-function renderState(){
-  if(!stateDirty) return;
-  const out=[];
+
+function renderState() {
+  if (!stateDirty) return;
+  if (networkDirty) recomputeNetwork();
+  const out = [];
   out.push(`[App] LoRaHiveSim v${APP_VERSION}`);
-  out.push(`[Camera] x=${camera.x.toFixed(1)} y=${camera.y.toFixed(1)} scale=${camera.scale.toFixed(2)}`);
-  out.push(`[LoRa] SF=${lora.sf}, BW=${lora.bw}kHz, CR=4/${lora.cr}`);
-  const rangeM = calcRealisticRangeMeters(lora.sf, lora.bw, txDbmDefault, fMHz);
-  out.push(`  Realistic LOS range ≈ ${rangeM.toFixed(0)} m  (visual when enabled)`);
-  out.push(`[Radio] realistic=${realistic} f=${fMHz}MHz, tx=${txDbmDefault} dBm, m/p=${metersPerPixel}`);
+  out.push(`[Camera] x=${camera.x.toFixed(1)} y=${camera.y.toFixed(1)} scale=${camera.scale.toFixed(3)}`);
+  const sensDbm = loraSensitivityDbm(lora.sf, lora.bw);
+  const toaMs = loraTimeOnAirMs(lora.sf, lora.bw, lora.cr, 20);
+  const dutyWaitS = (toaMs * 99) / 1000;
+  out.push(`[LoRa] SF=${lora.sf}, BW=${lora.bw}kHz, CR=4/${lora.cr}, Sens=${sensDbm.toFixed(1)} dBm`);
+  out.push(`  ToA(20B)=${toaMs.toFixed(1)} ms | EU868 1% DC interval=${dutyWaitS.toFixed(2)} s`);
+  const rangeHiveToServerM = calcLinkRangeMeters({
+    sf: lora.sf,
+    bw: lora.bw,
+    txDbm: txDbmDefault,
+    txGainDbi: 0,
+    rxGainDbi: server.antennaGainDbi,
+    fMHz,
+    model: propagationModel,
+    ht_m: 1.2,
+    hr_m: server.heightM,
+    fadeMarginDb
+  });
+  const horizonM = radioHorizonMeters(1.2, server.heightM);
+  const fresnel1km = fresnelRadiusMeters(1000, fMHz);
+  out.push(`  Model=${propagationModel}, Margin=${fadeMarginDb}dB, Hive(1.2m)↔Srv(${server.heightM}m) ≈ ${rangeHiveToServerM.toFixed(0)} m`);
+  out.push(`  Horizon=${(horizonM / 1000).toFixed(1)} km | 1st Fresnel @1km=${fresnel1km.toFixed(1)} m`);
+  if (networkAnalysis) {
+    const s = networkAnalysis.summary;
+    out.push(`[Network] Hives: ${s.reliableHives} reliable, ${s.marginalHives} marginal, ${s.offlineHives} offline | Relays: ${s.connectedRelays}/${s.totalRelays}`);
+  }
+  if (currentTerrain) {
+    out.push(`[Terrain] src=${currentTerrain.source} elev=${currentTerrain.minElev.toFixed(0)}..${currentTerrain.maxElev.toFixed(0)}m grid=${currentTerrain.width}x${currentTerrain.height} 3dObs=${use3dObstacles} hillshade=${geoRef.showHillshade}`);
+  }
+  if (geoRef.enabled) {
+    out.push(`[Geo] lat=${geoRef.originLat.toFixed(4)} lon=${geoRef.originLon.toFixed(4)} map=${geoRef.basemap} (${geoRef.radiusKm}km)`);
+  }
+  out.push(`[Radio] realistic=${realistic} cumulative=${useCumulativeAttenuation} maxObs=${MAX_OBSTACLE_DB}dB f=${fMHz}MHz m/p=${metersPerPixel} fading=${shadowFading} dc=${enforceDutyCycle}`);
   out.push(`[Obstacles] ${obstacles.length}`);
-  for (const o of obstacles) {
+  const limit = Math.min(obstacles.length, 50);
+  for (let i = 0; i < limit; i++) {
+    const o = obstacles[i];
+    const k = getObstacleAlpha(o);
+    const dbPerM = (k * NEPER_TO_DB).toFixed(1);
+    const mat = o.material || 'default';
     if (o.type === 'polygon') {
-      const centerX = (o.bounds.minX + o.bounds.maxX) / 2;
-      const centerY = (o.bounds.minY + o.bounds.maxY) / 2;
-      out.push(`  Obs ${o.id}: polygon (${o.points.length} pts), center:(${centerX.toFixed(0)}, ${centerY.toFixed(0)}), loss=${o.loss.toFixed(2)}`);
+      const b = o.bounds || getPolygonBounds(o.points);
+      const centerX = (b.minX + b.maxX) / 2;
+      const centerY = (b.minY + b.maxY) / 2;
+      out.push(`  Obs ${o.id}: polygon (${o.points.length} pts), center:(${centerX.toFixed(0)}, ${centerY.toFixed(0)}), mat=${mat}, α=${k.toFixed(3)} Np/m (${dbPerM} dB/m)`);
     } else {
-      out.push(`  Obs ${o.id}: (x:${o.x.toFixed(0)}, y:${o.y.toFixed(0)}), R=${o.radius}, loss=${o.loss.toFixed(2)}`);
+      out.push(`  Obs ${o.id}: (x:${o.x.toFixed(0)}, y:${o.y.toFixed(0)}), R=${o.radius}, mat=${mat}, α=${k.toFixed(3)} Np/m (${dbPerM} dB/m)`);
     }
   }
-  out.push(`[Server] ${server.id}  seen:${serverSeen.size}`);
-  for (const h of hives) out.push(`[Hive] ${h.id} (TX ${h.txPower?.toFixed?.(1) ?? 1})`);
-  statePre.textContent = out.join("\n"); stateDirty=false;
+  if (obstacles.length > 50) {
+    out.push(`  ... (+${obstacles.length - 50} more)`);
+  }
+  out.push(`[Server] ${server.id} (${server.heightM}m, ${server.antennaGainDbi}dBi, ${server.txPowerDbm}dBm) seen:${serverSeen.size}`);
+  for (const r of relays) {
+    const st = networkAnalysis?.nodeStatus?.get(r.id)?.status || '—';
+    out.push(`[Relay] ${r.id} (${r.heightM}m, ${r.antennaGainDbi}dBi, ${r.txPowerDbm}dBm) [${st}]`);
+  }
+  for (const h of hives) {
+    const st = networkAnalysis?.nodeStatus?.get(h.id)?.status || '—';
+    out.push(`[Hive] ${h.id} (${h.heightM}m, ${h.antennaGainDbi}dBi, ${h.txPowerDbm}dBm${h.canRelay ? ', relay' : ''}) [${st}]`);
+  }
+  statePre.textContent = out.join("\n");
+  stateDirty = false;
 }
-function renderStats(){
-  if(!statsDirty) return;
+
+function renderStats() {
+  if (!statsDirty) return;
   const success = stats.dataSent ? (stats.originAcked / stats.dataSent * 100).toFixed(1) : '—';
   const avgHops = stats.deliveries ? (stats.totalHops / stats.deliveries).toFixed(2) : '—';
   const avgLat = stats.deliveries ? (stats.latencySumMs / stats.deliveries).toFixed(0) + ' ms' : '—';
+  const avgRadioRtt = stats.deliveries ? (stats.radioRttSumMs / stats.deliveries).toFixed(0) + ' ms' : '—';
   statsPre.textContent =
 `DATA sent:       ${stats.dataSent}
 To server:       ${stats.dataDelivered}
@@ -1000,460 +2174,1644 @@ Relayed DATA:    ${stats.relaysData}
 Relayed ACK:     ${stats.relaysAck}
 TTL drops:       ${stats.ttlDrops}
 Shadow drops:    ${stats.shadowDrops}
+Collision drops: ${stats.collisionDrops}
+Duty-cycle blk:  ${stats.dutyCycleDrops}
 Dup ignored:     ${stats.dupIgnored}
 Avg hops:        ${avgHops}
-Avg latency:     ${avgLat}`;
-  statsDirty=false;
+Avg radio RTT:   ${avgRadioRtt}
+Avg anim lat:    ${avgLat}`;
+  statsDirty = false;
 }
-function loop(){ drawStatic(); updateWaves(); drawWaves(); renderState(); renderStats(); drawMinimap(); requestAnimationFrame(loop); }
+
+function loop() {
+  drawStatic();
+  updateWaves();
+  drawWaves();
+  renderState();
+  renderStats();
+  drawMinimap();
+  requestAnimationFrame(loop);
+}
 loop();
 
 // --- Minimap ---
-function drawMinimap(){
-  const w=minimap.width,h=minimap.height; mctx.clearRect(0,0,w,h);
-  const b=getWorldBounds(); const sx=w/(b.maxX-b.minX||1), sy=h/(b.maxY-b.minY||1); const ms=Math.min(sx,sy);
-  const offX=(w-(b.maxX-b.minX)*ms)/2, offY=(h-(b.maxY-b.minY)*ms)/2;
-  function mmx(wx){ return offX + (wx - b.minX)*ms; } function mmy(wy){ return offY + (wy - b.minY)*ms; }
-  for (const o of obstacles){ 
+function drawMinimap() {
+  if (minimapWrap && minimapWrap.classList.contains('collapsed')) return;
+  const w = minimap.width, h = minimap.height;
+  mctx.clearRect(0, 0, w, h);
+  const rawB = getWorldBounds();
+  const padHalfW = Math.max(200, (rawB.maxX - rawB.minX) * 0.55);
+  const padHalfH = Math.max(200, (rawB.maxY - rawB.minY) * 0.55);
+  const bCx = (rawB.minX + rawB.maxX) * 0.5;
+  const bCy = (rawB.minY + rawB.maxY) * 0.5;
+  const b = { minX: bCx - padHalfW, maxX: bCx + padHalfW, minY: bCy - padHalfH, maxY: bCy + padHalfH };
+
+  const sx = w / (b.maxX - b.minX || 1);
+  const sy = h / (b.maxY - b.minY || 1);
+  const ms = Math.min(sx, sy);
+  const offX = (w - (b.maxX - b.minX) * ms) / 2;
+  const offY = (h - (b.maxY - b.minY) * ms) / 2;
+  function mmx(wx) { return offX + (wx - b.minX) * ms; }
+  function mmy(wy) { return offY + (wy - b.minY) * ms; }
+
+  for (const o of obstacles) {
+    const rgb = getMaterialRgb(o.material);
+    mctx.fillStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.55)`;
+    mctx.strokeStyle = 'rgba(30,30,30,0.6)';
     if (o.type === 'polygon') {
       mctx.beginPath();
-      const firstPoint = {x: mmx(o.points[0].x), y: mmy(o.points[0].y)};
-      mctx.moveTo(firstPoint.x, firstPoint.y);
+      mctx.moveTo(mmx(o.points[0].x), mmy(o.points[0].y));
       for (let i = 1; i < o.points.length; i++) {
         mctx.lineTo(mmx(o.points[i].x), mmy(o.points[i].y));
       }
       mctx.closePath();
-      mctx.fillStyle='rgba(50,50,50,0.6)'; mctx.fill(); 
-      mctx.strokeStyle='rgba(30,30,30,0.8)'; mctx.stroke();
+      mctx.fill();
+      mctx.stroke();
     } else {
-      mctx.beginPath(); mctx.arc(mmx(o.x),mmy(o.y),Math.max(2,o.radius*ms),0,Math.PI*2); 
-      mctx.fillStyle='rgba(50,50,50,0.6)'; mctx.fill(); 
-      mctx.strokeStyle='rgba(30,30,30,0.8)'; mctx.stroke();
+      mctx.beginPath();
+      mctx.arc(mmx(o.x), mmy(o.y), Math.max(2, o.radius * ms), 0, TWO_PI);
+      mctx.fill();
+      mctx.stroke();
     }
   }
-  for (const h of hives){ mctx.beginPath(); mctx.arc(mmx(h.x),mmy(h.y),3,0,Math.PI*2); mctx.fillStyle='#2e8b57'; mctx.fill(); }
-  mctx.beginPath(); mctx.arc(mmx(server.x),mmy(server.y),4,0,Math.PI*2); mctx.fillStyle='#d33'; mctx.fill();
-  const vx=mmx(camera.x), vy=mmy(camera.y); const vw=(canvas.width/camera.scale)*ms, vh=(canvas.height/camera.scale)*ms;
-  mctx.strokeStyle='#007bff'; mctx.lineWidth=2; mctx.strokeRect(vx,vy,vw,vh);
-  minimap._map={b,ms,offX,offY,mmx,mmy};
+  for (const r of relays) {
+    mctx.beginPath(); mctx.arc(mmx(r.x), mmy(r.y), 3.5, 0, TWO_PI); mctx.fillStyle = '#0d9488'; mctx.fill();
+  }
+  for (const hv of hives) {
+    mctx.beginPath(); mctx.arc(mmx(hv.x), mmy(hv.y), 3, 0, TWO_PI); mctx.fillStyle = '#15803d'; mctx.fill();
+  }
+  mctx.beginPath(); mctx.arc(mmx(server.x), mmy(server.y), 4, 0, TWO_PI); mctx.fillStyle = '#dc2626'; mctx.fill();
+
+  const vx = mmx(camera.x), vy = mmy(camera.y);
+  const vw = (viewWidth / camera.scale) * ms, vh = (viewHeight / camera.scale) * ms;
+  mctx.strokeStyle = '#007bff'; mctx.lineWidth = 2; mctx.strokeRect(vx, vy, vw, vh);
+  minimap._map = { b, ms, offX, offY, mmx, mmy };
 }
-let miniDragging=false;
-minimap.addEventListener('mousedown', e=>{ miniDragging=true; panViaMinimap(e); });
-minimap.addEventListener('mousemove', e=>{ if(miniDragging) panViaMinimap(e); });
-window.addEventListener('mouseup', ()=>{ miniDragging=false; });
-function panViaMinimap(e){
-  const mm=minimap._map; if(!mm) return; const rect=minimap.getBoundingClientRect();
-  const sx=e.clientX-rect.left, sy=e.clientY-rect.top;
-  const wx=(sx-mm.offX)/mm.ms + mm.b.minX; const wy=(sy-mm.offY)/mm.ms + mm.b.minY;
-  camera.x = wx - (canvas.width/2)/camera.scale; camera.y = wy - (canvas.height/2)/camera.scale;
+
+let miniDragging = false;
+minimap.addEventListener('pointerdown', e => {
+  miniDragging = true;
+  try { minimap.setPointerCapture(e.pointerId); } catch (_) {}
+  panViaMinimap(e);
+});
+minimap.addEventListener('pointermove', e => {
+  if (miniDragging) panViaMinimap(e);
+});
+function stopMiniDrag(e) {
+  miniDragging = false;
+  if (e && e.pointerId !== undefined) {
+    try { minimap.releasePointerCapture(e.pointerId); } catch (_) {}
+  }
+}
+minimap.addEventListener('pointerup', stopMiniDrag);
+minimap.addEventListener('pointercancel', stopMiniDrag);
+
+function panViaMinimap(e) {
+  const mm = minimap._map;
+  if (!mm) return;
+  const rect = minimap.getBoundingClientRect();
+  const scaleX = minimap.width / Math.max(1, rect.width);
+  const scaleY = minimap.height / Math.max(1, rect.height);
+  const sx = (e.clientX - rect.left) * scaleX;
+  const sy = (e.clientY - rect.top) * scaleY;
+  const wx = (sx - mm.offX) / mm.ms + mm.b.minX;
+  const wy = (sy - mm.offY) / mm.ms + mm.b.minY;
+  camera.x = wx - (viewWidth / 2) / camera.scale;
+  camera.y = wy - (viewHeight / 2) / camera.scale;
+  coverageDirty = true;
+  stateDirty = true;
 }
 
 // --- Interactions ---
-canvas.addEventListener('contextmenu', e=> e.preventDefault());
-window.addEventListener('keydown', e=>{ 
-  if(e.code==='Space'){ spaceDown=true; document.body.style.cursor='grab'; }
-  if(e.key==='Escape' && measureMode){ measurePts.length=0; measureResult.textContent=''; }
+function isEditableTarget(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+window.addEventListener('keydown', e => {
+  if (isEditableTarget(e.target)) return;
+  if (e.code === 'Space') {
+    e.preventDefault();
+    spaceDown = true;
+    document.body.style.cursor = 'grab';
+  }
+  if (e.key === 'Escape') {
+    if (measureMode) setMeasureMode(false);
+    if (placeMode) setPlaceMode(null);
+    closeDrawer();
+  }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && selected && selected.type !== 'server') {
+    e.preventDefault();
+    deleteSelection();
+  }
 });
-window.addEventListener('keyup', e=>{ if(e.code==='Space'){ spaceDown=false; document.body.style.cursor=''; } });
+window.addEventListener('keyup', e => {
+  if (e.code === 'Space') {
+    spaceDown = false;
+    document.body.style.cursor = '';
+  }
+});
 
 let downInfo = null;
-let lastMouseWorld = {x:0,y:0};
+let lastMouseWorld = { x: 0, y: 0 };
+const activePointers = new Map();
+let pinchState = null;
+let emptyPanCandidate = null;
 
-canvas.addEventListener('mousedown', e=>{
-  const rect=canvas.getBoundingClientRect(); const s={x:e.clientX-rect.left, y:e.clientY-rect.top}; const m=s2w(s.x,s.y);
-  lastMouseWorld = m;
-  if (spaceDown || e.button===1 || e.button===2){ panning=true; lastMouse=s; downInfo=null; return; }
+function createHiveAt(wx, wy) {
+  const nh = {
+    x: wx, y: wy,
+    id: nextHiveId(),
+    role: 'hive',
+    txPower: 1,
+    txPowerDbm: txDbmDefault,
+    heightM: 1.2,
+    antennaGainDbi: 0,
+    canRelay: true,
+    seenData: new Set(),
+    seenAck: new Set(),
+    ackPulses: [],
+    dutyBlockedUntil: 0
+  };
+  hives.push(nh);
+  invalidateRf(true);
+  recomputeNetwork();
+  setSelected({ type: 'hive', ref: nh });
+  return nh;
+}
 
-  if (measureMode){
-    const snap = findSnapPoint(m);
-    measurePts.push(snap || {x:m.x, y:m.y, label:'pt'});
-    if (measurePts.length>2) measurePts.shift();
-    updateMeasureResult();
+function createRelayAt(wx, wy) {
+  const nr = {
+    x: wx, y: wy,
+    id: nextRelayId(),
+    role: 'relay',
+    txPower: 1,
+    txPowerDbm: txDbmDefault,
+    heightM: 5,
+    antennaGainDbi: 3,
+    canRelay: true,
+    seenData: new Set(),
+    seenAck: new Set(),
+    ackPulses: [],
+    dutyBlockedUntil: 0
+  };
+  relays.push(nr);
+  invalidateRf(true);
+  recomputeNetwork();
+  setSelected({ type: 'relay', ref: nr });
+  return nr;
+}
+
+function createObstacleAt(wx, wy) {
+  const r = clamp(Number.isFinite(Number(obsRadiusInput.value)) ? Number(obsRadiusInput.value) : 40, 5, 500);
+  const material = obsMaterial?.value || 'brick';
+  const rawAbs = Number(obsLossInput.value);
+  const absorption = Number.isFinite(rawAbs) ? clamp(rawAbs, 0, 5) : getMaterialAlpha(material);
+  const rawH = obsHeightInput ? Number(obsHeightInput.value) : NaN;
+  const heightM = Number.isFinite(rawH) ? clamp(rawH, 0, 300) : getMaterialDefaultHeight(material);
+  const no = {
+    id: obsCounter++,
+    type: 'circle',
+    x: wx, y: wy,
+    radius: r,
+    heightM,
+    loss: clamp(absorption * 0.1, 0, 0.95),
+    absorption,
+    material,
+    k: absorption
+  };
+  obstacles.push(no);
+  spatialIndex.add(no);
+  invalidateRf(true);
+  recomputeNetwork();
+  setSelected({ type: 'obstacle', ref: no });
+  return no;
+}
+
+canvas.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1 && e.button !== 2) return;
+  const rect = canvas.getBoundingClientRect();
+  const s = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  activePointers.set(e.pointerId, { sx: s.x, sy: s.y, pointerType: e.pointerType });
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+
+  if (activePointers.size >= 2) {
+    currentDrag = null;
+    downInfo = null;
+    emptyPanCandidate = null;
+    panning = false;
+    const pts = Array.from(activePointers.values());
+    const p1 = pts[0], p2 = pts[1];
+    const midSx = (p1.sx + p2.sx) * 0.5;
+    const midSy = (p1.sy + p2.sy) * 0.5;
+    const d = Math.max(1, Math.hypot(p2.sx - p1.sx, p2.sy - p1.sy));
+    const midW = s2w(midSx, midSy);
+    pinchState = { startDist: d, startScale: camera.scale, midWorldX: midW.x, midWorldY: midW.y };
     return;
   }
 
-  // v1.3.4: Priority-based picking with modifier key support
-  const R = 15; // Click radius for hives in world units
-  
-  // Check modifier keys for forced selection mode
-  const forceObstacle = e.shiftKey; // Shift+Click forces obstacle selection
-  const forceHive = e.altKey;       // Alt+Click forces hive selection
-  
-  // 1) PRIORITY: Try hives first (unless Shift+Click forces obstacle)
-  if (!forceObstacle) {
-    for (const h of hives) {
-      if (Math.hypot(m.x - h.x, m.y - h.y) < R) {
-        setSelected({type:'hive', ref:h});
-        currentDrag = {type:'hive', ref:h, dx:h.x - m.x, dy:h.y - m.y};
-        downInfo = {type:'hive', ref:h, start:m, time:performance.now()};
+  const m = s2w(s.x, s.y);
+  lastMouseWorld = m;
+
+  if (spaceDown || e.button === 1 || e.button === 2) {
+    panning = true;
+    lastMouse = s;
+    downInfo = null;
+    emptyPanCandidate = null;
+    return;
+  }
+
+  if (placeMode) {
+    if (placeMode === 'hive') createHiveAt(m.x, m.y);
+    else if (placeMode === 'relay') createRelayAt(m.x, m.y);
+    else createObstacleAt(m.x, m.y);
+    setPlaceMode(null);
+    downInfo = null;
+    return;
+  }
+
+  if (measureMode) {
+    const snap = findSnapPoint(m);
+    measurePts.push(snap || { x: m.x, y: m.y, label: 'pt' });
+    if (measurePts.length > 2) measurePts.shift();
+    updateMeasureResult();
+    downInfo = null;
+    return;
+  }
+
+  // Click a ★ suggested relay pin directly to convert it to a real Relay
+  const isTouch = e.pointerType === 'touch';
+  const R = isTouch ? Math.max(24, 22 / camera.scale) : Math.max(15, 12 / camera.scale);
+  if (suggestedRelays.length > 0 && !e.shiftKey) {
+    for (let i = 0; i < suggestedRelays.length; i++) {
+      const sr = suggestedRelays[i];
+      if (Math.hypot(m.x - sr.x, m.y - sr.y) < R * 1.4) {
+        const created = createRelayAt(sr.x, sr.y);
+        suggestedRelays = [];
+        if (clearSuggestBtn) clearSuggestBtn.style.display = 'none';
+        const msg = currentLang === 'fr'
+          ? `${created.id} posé sur ★${i + 1} (alt ${sr.groundM.toFixed(0)} m)`
+          : `${created.id} placed at ★${i + 1} (${sr.groundM.toFixed(0)} m ASL)`;
+        setMapStatus(msg);
+        log(msg);
+        downInfo = null;
         return;
       }
     }
   }
-  
-  // 2) SECONDARY: Try obstacles (unless Alt+Click forces hive-only)
-  if (!forceHive) {
+
+  // Priority-based picking: Hives & Relays -> Server -> Obstacles
+  const forceObstacle = e.shiftKey;
+  const forceNode = e.altKey;
+
+  if (!forceObstacle) {
+    for (const h of hives) {
+      if (Math.hypot(m.x - h.x, m.y - h.y) < R) {
+        setSelected({ type: 'hive', ref: h });
+        currentDrag = { type: 'hive', ref: h, dx: h.x - m.x, dy: h.y - m.y };
+        downInfo = { type: 'hive', ref: h, startScreen: s, time: performance.now(), isTouch };
+        return;
+      }
+    }
+    for (const r of relays) {
+      if (Math.hypot(m.x - r.x, m.y - r.y) < R) {
+        setSelected({ type: 'relay', ref: r });
+        currentDrag = { type: 'relay', ref: r, dx: r.x - m.x, dy: r.y - m.y };
+        downInfo = { type: 'relay', ref: r, startScreen: s, time: performance.now(), isTouch };
+        return;
+      }
+    }
+    if (Math.hypot(m.x - server.x, m.y - server.y) < R * 1.15) {
+      setSelected({ type: 'server', ref: server });
+      currentDrag = { type: 'server', ref: server, dx: server.x - m.x, dy: server.y - m.y };
+      downInfo = { type: 'server', ref: server, startScreen: s, time: performance.now(), isTouch };
+      return;
+    }
+  }
+
+  if (!forceNode) {
     for (let i = obstacles.length - 1; i >= 0; i--) {
       const ob = obstacles[i];
       if (obstacleContainsPoint(ob, m.x, m.y)) {
-        setSelected({type:'obstacle', ref:ob});
+        setSelected({ type: 'obstacle', ref: ob });
         if (ob.type === 'polygon') {
-          const centerX = (ob.bounds.minX + ob.bounds.maxX) / 2;
-          const centerY = (ob.bounds.minY + ob.bounds.maxY) / 2;
-          currentDrag = {type:'obstacle', ref:ob, dx:centerX - m.x, dy:centerY - m.y, isPolygon:true};
+          const b = ob.bounds || getPolygonBounds(ob.points);
+          const centerX = (b.minX + b.maxX) / 2;
+          const centerY = (b.minY + b.maxY) / 2;
+          currentDrag = { type: 'obstacle', ref: ob, dx: centerX - m.x, dy: centerY - m.y, isPolygon: true };
         } else {
-          currentDrag = {type:'obstacle', ref:ob, dx:ob.x - m.x, dy:ob.y - m.y};
+          currentDrag = { type: 'obstacle', ref: ob, dx: ob.x - m.x, dy: ob.y - m.y };
         }
         downInfo = null;
         return;
       }
     }
   }
-  setSelected(null); downInfo = { type:'empty', start:m, time:performance.now() };
+
+  emptyPanCandidate = { startSx: s.x, startSy: s.y, lastSx: s.x, lastSy: s.y, moved: false };
+  downInfo = { type: 'empty', startScreen: s, time: performance.now(), isTouch };
 });
-canvas.addEventListener('mousemove', e=>{
-  const rect=canvas.getBoundingClientRect(); const s={x:e.clientX-rect.left, y:e.clientY-rect.top}; const m=s2w(s.x,s.y);
+
+canvas.addEventListener('pointermove', e => {
+  const rect = canvas.getBoundingClientRect();
+  const s = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  if (activePointers.has(e.pointerId)) {
+    const p = activePointers.get(e.pointerId);
+    p.sx = s.x;
+    p.sy = s.y;
+  }
+
+  if (activePointers.size >= 2 && pinchState) {
+    const pts = Array.from(activePointers.values());
+    const p1 = pts[0], p2 = pts[1];
+    const midSx = (p1.sx + p2.sx) * 0.5;
+    const midSy = (p1.sy + p2.sy) * 0.5;
+    const d = Math.max(1, Math.hypot(p2.sx - p1.sx, p2.sy - p1.sy));
+    const neu = clamp(pinchState.startScale * (d / pinchState.startDist), minScale, maxScale);
+    camera.scale = neu;
+    camera.x = pinchState.midWorldX - (midSx / neu);
+    camera.y = pinchState.midWorldY - (midSy / neu);
+    coverageDirty = true;
+    stateDirty = true;
+    return;
+  }
+
+  const m = s2w(s.x, s.y);
   lastMouseWorld = m;
-  if (panning){ const dx=(s.x-lastMouse.x)/camera.scale; const dy=(s.y-lastMouse.y)/camera.scale; camera.x -= dx; camera.y -= dy; lastMouse=s; return; }
-  if (!currentDrag) return;
-  if (currentDrag.type==='obstacle'){ 
-    if (currentDrag.isPolygon) {
-      // Move polygon obstacle: translate all points
-      const newCenterX = m.x + currentDrag.dx;
-      const newCenterY = m.y + currentDrag.dy;
-      const oldCenterX = (currentDrag.ref.bounds.minX + currentDrag.ref.bounds.maxX) / 2;
-      const oldCenterY = (currentDrag.ref.bounds.minY + currentDrag.ref.bounds.maxY) / 2;
-      const deltaX = newCenterX - oldCenterX;
-      const deltaY = newCenterY - oldCenterY;
-      
-      for (const point of currentDrag.ref.points) {
-        point.x += deltaX;
-        point.y += deltaY;
-      }
-      currentDrag.ref.bounds = getPolygonBounds(currentDrag.ref.points);
-    } else {
-      currentDrag.ref.x = m.x + currentDrag.dx; 
-      currentDrag.ref.y = m.y + currentDrag.dy;
+
+  if (panning) {
+    const dx = (s.x - lastMouse.x) / camera.scale;
+    const dy = (s.y - lastMouse.y) / camera.scale;
+    camera.x -= dx;
+    camera.y -= dy;
+    lastMouse = s;
+    coverageDirty = true;
+    stateDirty = true;
+    return;
+  }
+
+  if (emptyPanCandidate) {
+    if (!emptyPanCandidate.moved &&
+        Math.hypot(s.x - emptyPanCandidate.startSx, s.y - emptyPanCandidate.startSy) >= 6) {
+      emptyPanCandidate.moved = true;
     }
-    stateDirty=true; 
+    if (emptyPanCandidate.moved) {
+      camera.x -= (s.x - emptyPanCandidate.lastSx) / camera.scale;
+      camera.y -= (s.y - emptyPanCandidate.lastSy) / camera.scale;
+      coverageDirty = true;
+      stateDirty = true;
+    }
+    emptyPanCandidate.lastSx = s.x;
+    emptyPanCandidate.lastSy = s.y;
+    return;
   }
-  else if (currentDrag.type==='hive'){ currentDrag.ref.x = m.x + currentDrag.dx; currentDrag.ref.y = m.y + currentDrag.dy; }
-});
-window.addEventListener('mouseup', e=>{
-  panning=false;
-  const rect=canvas.getBoundingClientRect(); const sEnd={x:e.clientX-rect.left, y:e.clientY-rect.top}; const mEnd=s2w(sEnd.x,sEnd.y);
-  let clickedHive=false;
-  if (downInfo && downInfo.type==='hive'){
-    const moved = Math.hypot(mEnd.x - downInfo.start.x, mEnd.y - downInfo.start.y) > 5;
-    const dt = performance.now() - downInfo.time;
-    clickedHive = (!moved && dt < 300);
-  }
-  if (currentDrag){ currentDrag=null; }
-  if (clickedHive){
-    const h = downInfo.ref;
-    emitWave(h, 'DATA');
-    logs.textContent = `${h.id} ${currentLang==='fr' ? 'envoie ses données.' : 'sends its data.'}`;
-  }
-  downInfo=null;
-});
-canvas.addEventListener('wheel', e=>{
-  const rect=canvas.getBoundingClientRect(); const s={x:e.clientX-rect.left, y:e.clientY-rect.top}; const m=s2w(s.x,s.y);
-  if (selected && selected.type==='obstacle'){
-    const ob=selected.ref; const d=Math.hypot(m.x-ob.x,m.y-ob.y);
-    if (d <= ob.radius + 20){
-      e.preventDefault();
-      if (e.shiftKey){ const delta=(e.deltaY<0?0.01:-0.01); applyObstacleLoss(delta,true); }
-      else { const delta=(e.deltaY<0?2:-2); applyObstacleRadius(delta,true); }
+
+  if (!currentDrag) return;
+
+  if (downInfo && (downInfo.type === 'hive' || downInfo.type === 'relay' || downInfo.type === 'server') && downInfo.isTouch) {
+    if (Math.hypot(s.x - downInfo.startScreen.x, s.y - downInfo.startScreen.y) <= 6) {
       return;
     }
   }
-  e.preventDefault();
-  const factor=(e.deltaY<0)?1.1:0.9; const old=camera.scale; const neu=clamp(old*factor,minScale,maxScale); if (neu===old) return;
-  const mWorld=s2w(s.x,s.y); camera.x = mWorld.x - (s.x/neu); camera.y = mWorld.y - (s.y/neu); camera.scale=neu;
-}, {passive:false});
 
-// Palette drop
-function startDrag(e){ const type=e.target.getAttribute('data-type'); e.dataTransfer.setData('text/plain', type); }
-canvas.addEventListener('dragover', e=>{ e.preventDefault(); });
-canvas.addEventListener('drop', e=>{
-  e.preventDefault(); const rect=canvas.getBoundingClientRect(); const s={x:e.clientX-rect.left, y:e.clientY-rect.top}; const m=s2w(s.x,s.y);
-  const type=e.dataTransfer.getData('text/plain');
-  if (type==='hive'){ const nh={x:m.x,y:m.y,id:`Hive ${hives.length+1}`,txPower:1,seenData:new Set(),seenAck:new Set(),ackPulses:[], txPowerDbm: txDbmDefault}; hives.push(nh); spatialIndex.add(nh); setSelected({type:'hive', ref:nh}); stateDirty=true; }
-  else if (type==='obstacle'){ 
-    const r=clamp(Number(obsRadiusInput.value)||40,5,240); 
-    const absorption=clamp(Number(obsLossInput.value)||0.35,0.00001,5); 
-    const material = obsMaterial?.value || 'brick'; // Get selected material
-    const no={id:obsCounter++,x:m.x,y:m.y,radius:r,loss:absorption*0.1,absorption,material,k:absorption}; 
-    obstacles.push(no); 
-    spatialIndex.add(no);
-    setSelected({type:'obstacle', ref:no}); stateDirty=true; 
+  if (currentDrag.type === 'obstacle') {
+    const ob = currentDrag.ref;
+    if (currentDrag.isPolygon) {
+      const b = ob.bounds || getPolygonBounds(ob.points);
+      const newCenterX = m.x + currentDrag.dx;
+      const newCenterY = m.y + currentDrag.dy;
+      const oldCenterX = (b.minX + b.maxX) / 2;
+      const oldCenterY = (b.minY + b.maxY) / 2;
+      const deltaX = newCenterX - oldCenterX;
+      const deltaY = newCenterY - oldCenterY;
+      for (const point of ob.points) {
+        point.x += deltaX;
+        point.y += deltaY;
+      }
+      ob.bounds = getPolygonBounds(ob.points);
+      path2DCache.delete(ob.id);
+    } else {
+      ob.x = m.x + currentDrag.dx;
+      ob.y = m.y + currentDrag.dy;
+    }
+    spatialIndex.updateBbox(ob);
+    invalidateRf(true);
+  } else if (currentDrag.type === 'hive' || currentDrag.type === 'relay' || currentDrag.type === 'server') {
+    currentDrag.ref.x = m.x + currentDrag.dx;
+    currentDrag.ref.y = m.y + currentDrag.dy;
+    invalidateRf(currentDrag.type !== 'hive' || !!currentDrag.ref.canRelay);
   }
 });
 
-// Selection & panels
-function setSelected(sel){
-  selected = sel;
-  if (deleteBtn) deleteBtn.disabled = !selected;
-  if (!selected || selected.type!=='obstacle'){
-    obCtxHint.textContent = STRINGS[currentLang].obstacleContextHint;
-    lblRadius.textContent = STRINGS[currentLang].radiusDefault;
-    lblLoss.textContent = STRINGS[currentLang].absorptionDefault || "Absorption coeff. (default)";
-  } else {
-    obCtxHint.textContent = `${STRINGS[currentLang].obstacleContextHint.split(' →')[0]} — editing obstacle ID ${selected.ref.id}`;
-    lblRadius.textContent = STRINGS[currentLang].radiusSelected;
-    lblLoss.textContent = STRINGS[currentLang].absorptionSelected || "Absorption coeff. (selected)";
-    obsRadiusInput.value = obsRadiusNum.value = selected.ref.radius;
-    obsLossInput.value   = obsLossNum.value   = selected.ref.absorption || selected.ref.k || selected.ref.loss || 0.35;
-    // Set material dropdowns if obstacle has a material
-    if (obsMaterial && selected.ref.material) {
-      obsMaterial.value = selected.ref.material;
+function finishCanvasPointer(e) {
+  activePointers.delete(e.pointerId);
+  try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+
+  if (activePointers.size < 2) {
+    pinchState = null;
+  }
+
+  if (activePointers.size === 0) {
+    panning = false;
+
+    if (emptyPanCandidate) {
+      if (e.type === 'pointerup' && !emptyPanCandidate.moved) {
+        setSelected(null);
+      }
+      emptyPanCandidate = null;
     }
-    if (selObsMaterial && selected.ref.material) {
-      selObsMaterial.value = selected.ref.material;
+
+    if (e.type === 'pointerup' && downInfo && downInfo.type === 'hive') {
+      const rect = canvas.getBoundingClientRect();
+      const sEnd = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      const movedPx = Math.hypot(sEnd.x - downInfo.startScreen.x, sEnd.y - downInfo.startScreen.y);
+      const dt = performance.now() - downInfo.time;
+      const maxTapMove = downInfo.isTouch ? 12 : 6;
+      const maxTapMs = downInfo.isTouch ? 450 : 350;
+      if (movedPx <= maxTapMove && dt < maxTapMs) {
+        emitWave(downInfo.ref, 'DATA');
+      }
     }
-    // Also update selection panel material dropdown
-    if (selObsMaterial && selected.ref.material) {
-      selObsMaterial.value = selected.ref.material;
+
+    currentDrag = null;
+    downInfo = null;
+    if (showCoverage && coverageDirty) updateCoverageCanvas(false);
+  }
+}
+
+canvas.addEventListener('pointerup', finishCanvasPointer);
+canvas.addEventListener('pointercancel', finishCanvasPointer);
+
+canvas.addEventListener('wheel', e => {
+  const rect = canvas.getBoundingClientRect();
+  const s = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  const m = s2w(s.x, s.y);
+
+  if (selected && selected.type === 'obstacle') {
+    const ob = selected.ref;
+    const hitWheel = ob.type === 'polygon'
+      ? obstacleContainsPoint(ob, m.x, m.y)
+      : Math.hypot(m.x - ob.x, m.y - ob.y) <= ob.radius + 20;
+    if (hitWheel) {
+      if (e.shiftKey) {
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.02 : -0.02;
+        applyObstacleAbsorption(delta, true);
+        return;
+      } else if (ob.type !== 'polygon') {
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 2 : -2;
+        applyObstacleRadius(delta, true);
+        return;
+      }
     }
   }
-  if (!selected || selected.type!=='hive'){ selHivePanel.style.display='none'; noSelection.style.display=''; }
-  else { noSelection.style.display='none'; selHivePanel.style.display=''; selHiveId.textContent=selected.ref.id; txPower.value=txPowerNum.value=selected.ref.txPower ?? 1; }
+
+  e.preventDefault();
+  const factor = (e.deltaY < 0) ? 1.1 : 0.9;
+  zoomAt(s.x, s.y, factor);
+}, { passive: false });
+
+// Palette drop
+function startDrag(e) {
+  const type = e.target.getAttribute('data-type');
+  e.dataTransfer.setData('text/plain', type);
 }
-// Obstacle merged apply
-function syncPair(r,n,apply){ function fr(){ const v=Number(r.value); n.value=v; apply(v);} function fn(){ const v=Number(n.value); r.value=v; apply(v);} r.addEventListener('input',fr); n.addEventListener('input',fn); }
-function applyObstacleRadius(v,delta=false){ if (selected && selected.type==='obstacle'){ let nv=delta?selected.ref.radius+v:v; selected.ref.radius=clamp(nv,5,240); obsRadiusInput.value=obsRadiusNum.value=selected.ref.radius; stateDirty=true; } else { let nv=delta?(Number(obsRadiusInput.value)||40)+v:v; nv=clamp(nv,5,240); obsRadiusInput.value=obsRadiusNum.value=nv; } }
-function applyObstacleLoss(v,delta=false){ 
-  if (selected && selected.type==='obstacle'){ 
-    let nv=delta?selected.ref.absorption+v:v; 
-    selected.ref.absorption=clamp(nv,0.00001,5); 
-    obsLossInput.value=obsLossNum.value=selected.ref.absorption; 
-    stateDirty=true; 
-  } else { 
-    let nv=delta?(Number(obsLossInput.value)||0.35)+v:v; 
-    nv=clamp(nv,0.00001,5); 
-    obsLossInput.value=obsLossNum.value=nv; 
-  } 
+canvas.addEventListener('dragover', e => { e.preventDefault(); });
+canvas.addEventListener('drop', e => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const s = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  const m = s2w(s.x, s.y);
+  const type = e.dataTransfer.getData('text/plain');
+  if (type === 'hive') {
+    createHiveAt(m.x, m.y);
+  } else if (type === 'relay') {
+    createRelayAt(m.x, m.y);
+  } else if (type === 'obstacle') {
+    createObstacleAt(m.x, m.y);
+  }
+  setPlaceMode(null);
+});
+
+// --- Selection & Panels ---
+function setSelected(sel) {
+  const prevRef = selected?.ref;
+  selected = sel;
+  if (sel && sel.ref !== prevRef) {
+    profileDismissed = false;
+  }
+  if (deleteBtn) deleteBtn.disabled = !selected || selected.type === 'server';
+  const dict = STRINGS[currentLang] || STRINGS.en;
+
+  if (!selected || selected.type !== 'obstacle') {
+    obCtxHint.textContent = dict.obstacleContextHint;
+    lblRadius.textContent = dict.radiusDefault;
+    if (lblHeight) lblHeight.textContent = dict.obstacleHeightDefault || 'Height (default)';
+    if (lblMaterial) lblMaterial.textContent = dict.materialDefault;
+    lblLoss.textContent = dict.absorptionDefault;
+    obsRadiusInput.disabled = obsRadiusNum.disabled = false;
+  } else {
+    const ob = selected.ref;
+    const isPoly = ob.type === 'polygon';
+    obCtxHint.textContent = `${dict.editingObstacle} ${ob.id}`;
+    lblRadius.textContent = dict.radiusSelected;
+    if (lblHeight) lblHeight.textContent = dict.obstacleHeightSelected || 'Height (selected)';
+    if (lblMaterial) lblMaterial.textContent = dict.materialSelected;
+    lblLoss.textContent = dict.absorptionSelected;
+    obsRadiusInput.disabled = obsRadiusNum.disabled = isPoly;
+
+    if (!isPoly) {
+      obsRadiusInput.value = obsRadiusNum.value = ob.radius;
+      if (selObsRadius && selObsRadiusNum) {
+        selObsRadius.value = selObsRadiusNum.value = ob.radius;
+      }
+    }
+
+    const mat = (ob.material && MATERIALS[ob.material]) ? ob.material : 'default';
+    const hVal = isNum(ob.heightM) ? ob.heightM : getMaterialDefaultHeight(mat);
+    if (obsHeightInput) obsHeightInput.value = hVal;
+    if (selObsHeight) selObsHeight.value = hVal;
+
+    const kVal = getObstacleAlpha(ob);
+    obsLossInput.value = obsLossNum.value = kVal;
+    if (selObsAbsorption && selObsAbsorptionNum) {
+      selObsAbsorption.value = selObsAbsorptionNum.value = kVal;
+    }
+
+    if (obsMaterial) obsMaterial.value = mat;
+    if (selObsMaterial) selObsMaterial.value = mat;
+  }
+
+  noSelection.style.display = selected ? 'none' : '';
+  selHivePanel.style.display = selected?.type === 'hive' ? '' : 'none';
+  if (selRelayPanel) selRelayPanel.style.display = selected?.type === 'relay' ? '' : 'none';
+  if (selServerPanel) selServerPanel.style.display = selected?.type === 'server' ? '' : 'none';
+  if (selObstaclePanel) selObstaclePanel.style.display = selected?.type === 'obstacle' ? '' : 'none';
+
+  if (!selected) {
+    if (selectionQuickBar) selectionQuickBar.style.display = 'none';
+  } else if (selected.type === 'hive') {
+    const h = selected.ref;
+    selHiveId.textContent = h.id;
+    if (selHiveHeight) selHiveHeight.value = h.heightM ?? 1.2;
+    if (selHiveGain) selHiveGain.value = h.antennaGainDbi ?? 0;
+    if (selHiveTxDbm) selHiveTxDbm.value = h.txPowerDbm ?? txDbmDefault;
+    if (selHiveCanRelay) selHiveCanRelay.checked = !!h.canRelay;
+    txPower.value = txPowerNum.value = h.txPower ?? 1;
+    if (selHiveLinkInfo) selHiveLinkInfo.textContent = formatNodeLinkInfo(h);
+    if (selectionQuickBar) {
+      selectionQuickBar.style.display = 'flex';
+      if (selQuickSendBtn) selQuickSendBtn.style.display = '';
+      if (selQuickProfileBtn) selQuickProfileBtn.style.display = '';
+      if (selQuickDeleteBtn) selQuickDeleteBtn.style.display = '';
+      updateSelectionQuickLabel();
+    }
+  } else if (selected.type === 'relay') {
+    const r = selected.ref;
+    if (selRelayId) selRelayId.textContent = r.id;
+    if (selRelayHeight) selRelayHeight.value = r.heightM ?? 5;
+    if (selRelayGain) selRelayGain.value = r.antennaGainDbi ?? 3;
+    if (selRelayTxDbm) selRelayTxDbm.value = r.txPowerDbm ?? txDbmDefault;
+    if (selRelayLinkInfo) selRelayLinkInfo.textContent = formatNodeLinkInfo(r);
+    if (selectionQuickBar) {
+      selectionQuickBar.style.display = 'flex';
+      if (selQuickSendBtn) selQuickSendBtn.style.display = 'none';
+      if (selQuickProfileBtn) selQuickProfileBtn.style.display = '';
+      if (selQuickDeleteBtn) selQuickDeleteBtn.style.display = '';
+      updateSelectionQuickLabel();
+    }
+  } else if (selected.type === 'server') {
+    if (selServerId) selServerId.textContent = server.id;
+    if (selServerHeight) selServerHeight.value = server.heightM ?? 10;
+    if (selServerGain) selServerGain.value = server.antennaGainDbi ?? 5;
+    if (selServerTxDbm) selServerTxDbm.value = server.txPowerDbm ?? txDbmDefault;
+    if (selectionQuickBar) {
+      selectionQuickBar.style.display = 'flex';
+      if (selQuickSendBtn) selQuickSendBtn.style.display = 'none';
+      if (selQuickProfileBtn) selQuickProfileBtn.style.display = 'none';
+      if (selQuickDeleteBtn) selQuickDeleteBtn.style.display = 'none';
+      updateSelectionQuickLabel();
+    }
+  } else {
+    const ob = selected.ref;
+    const isPoly = ob.type === 'polygon';
+    if (selObstacleId) {
+      selObstacleId.textContent = isPoly ? `${ob.id} (polygon, ${ob.points.length} pts)` : `${ob.id}`;
+    }
+    if (selObstacleRadiusRow) {
+      selObstacleRadiusRow.style.display = isPoly ? 'none' : '';
+    }
+    if (selectionQuickBar) {
+      selectionQuickBar.style.display = 'flex';
+      if (selQuickSendBtn) selQuickSendBtn.style.display = 'none';
+      if (selQuickProfileBtn) selQuickProfileBtn.style.display = 'none';
+      if (selQuickDeleteBtn) selQuickDeleteBtn.style.display = '';
+      updateSelectionQuickLabel();
+    }
+  }
+
+  updateSelectionAltitudes();
+  updateElevationProfile();
 }
-function applyObstacleMaterial(material){ 
-  // Update the absorption coefficient based on material
-  const alpha = getMaterialAlpha(material);
+
+if (selQuickSendBtn) {
+  selQuickSendBtn.addEventListener('click', () => {
+    if (selected?.type === 'hive') emitWave(selected.ref, 'DATA');
+  });
+}
+if (selQuickEditBtn) {
+  selQuickEditBtn.addEventListener('click', () => {
+    if (!selected) return;
+    openDrawer();
+    const targetEl = selected.type === 'hive'
+      ? selHivePanel
+      : (selected.type === 'relay' ? selRelayPanel : (selected.type === 'server' ? selServerPanel : selObstaclePanel));
+    if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+}
+if (selQuickDeleteBtn) {
+  selQuickDeleteBtn.addEventListener('click', () => deleteSelection());
+}
+
+// Per-node RF bindings
+if (selHiveHeight) {
+  selHiveHeight.addEventListener('input', () => {
+    const v = Number(selHiveHeight.value);
+    if (selected?.type === 'hive' && Number.isFinite(v)) {
+      selected.ref.heightM = clamp(v, 0.2, 50);
+      invalidateRf(!!selected.ref.canRelay);
+      recomputeNetwork();
+    }
+  });
+}
+if (selHiveGain) {
+  selHiveGain.addEventListener('input', () => {
+    const v = Number(selHiveGain.value);
+    if (selected?.type === 'hive' && Number.isFinite(v)) {
+      selected.ref.antennaGainDbi = clamp(v, -5, 15);
+      invalidateRf(!!selected.ref.canRelay);
+      recomputeNetwork();
+    }
+  });
+}
+if (selHiveTxDbm) {
+  selHiveTxDbm.addEventListener('input', () => {
+    const v = Number(selHiveTxDbm.value);
+    if (selected?.type === 'hive' && Number.isFinite(v)) {
+      selected.ref.txPowerDbm = clamp(v, 0, 22);
+      invalidateRf(!!selected.ref.canRelay);
+      recomputeNetwork();
+    }
+  });
+}
+if (selHiveCanRelay) {
+  selHiveCanRelay.addEventListener('change', () => {
+    if (selected?.type === 'hive') {
+      selected.ref.canRelay = selHiveCanRelay.checked;
+      invalidateRf(true);
+      recomputeNetwork();
+    }
+  });
+}
+
+if (selRelayHeight) {
+  selRelayHeight.addEventListener('input', () => {
+    const v = Number(selRelayHeight.value);
+    if (selected?.type === 'relay' && Number.isFinite(v)) {
+      selected.ref.heightM = clamp(v, 0.2, 50);
+      invalidateRf(true);
+      recomputeNetwork();
+    }
+  });
+}
+if (selRelayGain) {
+  selRelayGain.addEventListener('input', () => {
+    const v = Number(selRelayGain.value);
+    if (selected?.type === 'relay' && Number.isFinite(v)) {
+      selected.ref.antennaGainDbi = clamp(v, -5, 15);
+      invalidateRf(true);
+      recomputeNetwork();
+    }
+  });
+}
+if (selRelayTxDbm) {
+  selRelayTxDbm.addEventListener('input', () => {
+    const v = Number(selRelayTxDbm.value);
+    if (selected?.type === 'relay' && Number.isFinite(v)) {
+      selected.ref.txPowerDbm = clamp(v, 0, 22);
+      invalidateRf(true);
+      recomputeNetwork();
+    }
+  });
+}
+
+if (selServerHeight) {
+  selServerHeight.addEventListener('input', () => {
+    const v = Number(selServerHeight.value);
+    if (Number.isFinite(v)) {
+      server.heightM = clamp(v, 0.2, 50);
+      invalidateRf(true);
+      recomputeNetwork();
+    }
+  });
+}
+if (selServerGain) {
+  selServerGain.addEventListener('input', () => {
+    const v = Number(selServerGain.value);
+    if (Number.isFinite(v)) {
+      server.antennaGainDbi = clamp(v, -5, 15);
+      invalidateRf(true);
+      recomputeNetwork();
+    }
+  });
+}
+if (selServerTxDbm) {
+  selServerTxDbm.addEventListener('input', () => {
+    const v = Number(selServerTxDbm.value);
+    if (Number.isFinite(v)) {
+      server.txPowerDbm = clamp(v, 0, 22);
+      invalidateRf(true);
+      recomputeNetwork();
+    }
+  });
+}
+
+function syncPair(r, n, apply) {
+  if (!r || !n) return;
+  function fr() {
+    const v = Number(r.value);
+    if (!Number.isFinite(v)) return;
+    n.value = v;
+    apply(v);
+  }
+  function fn() {
+    const v = Number(n.value);
+    if (!Number.isFinite(v)) return;
+    r.value = v;
+    apply(v);
+  }
+  r.addEventListener('input', fr);
+  n.addEventListener('input', fn);
+}
+
+function applyObstacleRadius(v, delta = false) {
+  if (selected && selected.type === 'obstacle') {
+    if (selected.ref.type === 'polygon') return;
+    const base = isNum(selected.ref.radius) ? selected.ref.radius : 40;
+    const nv = clamp(delta ? base + v : v, 5, 500);
+    selected.ref.radius = nv;
+    obsRadiusInput.value = obsRadiusNum.value = nv;
+    if (selObsRadius && selObsRadiusNum) {
+      selObsRadius.value = selObsRadiusNum.value = nv;
+    }
+    spatialIndex.updateBbox(selected.ref);
+    invalidateRf(true);
+    recomputeNetwork();
+  } else {
+    const cur = Number.isFinite(Number(obsRadiusInput.value)) ? Number(obsRadiusInput.value) : 40;
+    const nv = clamp(delta ? cur + v : v, 5, 500);
+    obsRadiusInput.value = obsRadiusNum.value = nv;
+  }
+}
+
+function applyObstacleAbsorption(v, delta = false) {
+  if (selected && selected.type === 'obstacle') {
+    const cur = getObstacleAlpha(selected.ref);
+    const raw = delta ? cur + v : v;
+    const nv = clamp(raw, 0, 5);
+    selected.ref.k = nv;
+    selected.ref.absorption = nv;
+    selected.ref.loss = clamp(nv * 0.1, 0, 0.95);
+    obsLossInput.value = obsLossNum.value = nv;
+    if (selObsAbsorption && selObsAbsorptionNum) {
+      selObsAbsorption.value = selObsAbsorptionNum.value = nv;
+    }
+    invalidateRf(true);
+    recomputeNetwork();
+  } else {
+    const cur = Number.isFinite(Number(obsLossInput.value)) ? Number(obsLossInput.value) : 0.18;
+    const nv = clamp(delta ? cur + v : v, 0, 5);
+    obsLossInput.value = obsLossNum.value = nv;
+  }
+}
+
+function applyObstacleHeight(v) {
+  const hv = clamp(Number.isFinite(Number(v)) ? Number(v) : 8, 0, 300);
+  if (obsHeightInput) obsHeightInput.value = hv;
+  if (selected && selected.type === 'obstacle') {
+    selected.ref.heightM = hv;
+    if (selObsHeight) selObsHeight.value = hv;
+    invalidateRf(true);
+    recomputeNetwork();
+  }
+}
+
+function applyObstacleMaterial(material) {
+  const mat = MATERIALS[material] ? material : 'default';
+  const alpha = getMaterialAlpha(mat);
+  const defH = getMaterialDefaultHeight(mat);
   obsLossInput.value = obsLossNum.value = alpha;
-  
-  if (selected && selected.type==='obstacle'){ 
-    selected.ref.material=material; 
-    selected.ref.absorption=alpha;
-    stateDirty=true; 
-  } 
-}
-syncPair(obsRadiusInput,obsRadiusNum, v=>applyObstacleRadius(v,false));
-syncPair(obsLossInput,obsLossNum, v=>applyObstacleLoss(v,false));
-syncPair(txPower,txPowerNum, v=>{ if(selected?.type==='hive'){ selected.ref.txPower=clamp(v,0.2,2); statsDirty=true; } });
+  if (obsMaterial) obsMaterial.value = mat;
+  if (obsHeightInput && (!selected || selected.type !== 'obstacle')) {
+    obsHeightInput.value = defH;
+  }
 
-// Material selection event listener with automatic absorption update
+  if (selected && selected.type === 'obstacle') {
+    selected.ref.material = mat;
+    selected.ref.k = alpha;
+    selected.ref.absorption = alpha;
+    selected.ref.loss = clamp(alpha * 0.1, 0, 0.95);
+    selected.ref.heightM = defH;
+    if (obsHeightInput) obsHeightInput.value = defH;
+    if (selObsHeight) selObsHeight.value = defH;
+    if (selObsMaterial) selObsMaterial.value = mat;
+    if (selObsAbsorption && selObsAbsorptionNum) {
+      selObsAbsorption.value = selObsAbsorptionNum.value = alpha;
+    }
+    invalidateRf(true);
+    recomputeNetwork();
+    updateSelectionQuickLabel();
+  }
+}
+
+syncPair(obsRadiusInput, obsRadiusNum, v => applyObstacleRadius(v, false));
+syncPair(selObsRadius, selObsRadiusNum, v => applyObstacleRadius(v, false));
+syncPair(obsLossInput, obsLossNum, v => applyObstacleAbsorption(v, false));
+syncPair(selObsAbsorption, selObsAbsorptionNum, v => applyObstacleAbsorption(v, false));
+syncPair(txPower, txPowerNum, v => {
+  if (selected?.type === 'hive') {
+    selected.ref.txPower = clamp(v, 0.2, 2);
+    stateDirty = true;
+  }
+});
+
+if (obsHeightInput) {
+  obsHeightInput.addEventListener('input', () => {
+    const v = Number(obsHeightInput.value);
+    if (Number.isFinite(v)) applyObstacleHeight(v);
+  });
+}
+if (selObsHeight) {
+  selObsHeight.addEventListener('input', () => {
+    const v = Number(selObsHeight.value);
+    if (Number.isFinite(v)) applyObstacleHeight(v);
+  });
+}
 if (obsMaterial) {
-  obsMaterial.addEventListener('change', () => {
-    const material = obsMaterial.value;
-    applyObstacleMaterial(material);
-    
-    // Auto-update absorption coefficient based on material
-    const alpha = getMaterialAlpha(material);
-    obsLossInput.value = obsLossNum.value = alpha;
-    
-    // Apply to selected obstacle if any
-    if (selected && selected.type === 'obstacle') {
-      selected.ref.absorption = alpha;
-      selected.ref.k = alpha;
-      stateDirty = true;
-    }
-  });
+  obsMaterial.addEventListener('change', () => applyObstacleMaterial(obsMaterial.value));
 }
-
-// Selection panel material dropdown event listener
 if (selObsMaterial) {
-  selObsMaterial.addEventListener('change', () => {
-    const material = selObsMaterial.value;
-    if (selected && selected.type === 'obstacle') {
-      selected.ref.material = material;
-      selected.ref.absorption = getMaterialAlpha(material);
-      selected.ref.k = selected.ref.absorption;
-      stateDirty = true;
-    }
-  });
+  selObsMaterial.addEventListener('change', () => applyObstacleMaterial(selObsMaterial.value));
 }
 
-// Initialize absorption coefficient based on default material
+// Initialize context absorption & height cleanly on boot
 if (obsMaterial && obsLossInput && obsLossNum) {
   const defaultMaterial = obsMaterial.value || 'brick';
   const defaultAlpha = getMaterialAlpha(defaultMaterial);
   obsLossInput.value = obsLossNum.value = defaultAlpha;
+  if (obsHeightInput) obsHeightInput.value = getMaterialDefaultHeight(defaultMaterial);
 }
-
-// Selection panel material change listener
-if (selObsMaterial) {
-  selObsMaterial.addEventListener('change', () => {
-    if (selected && selected.type === 'obstacle') {
-      const material = selObsMaterial.value;
-      const alpha = getMaterialAlpha(material);
-      selected.ref.material = material;
-      selected.ref.absorption = alpha;
-      stateDirty = true;
-    }
-  });
-}
+syncAllUiFromModel();
+recomputeNetwork();
+setSelected(null);
 
 // Measure tool helpers
-function findSnapPoint(m){
-  for (const h of hives){
-    if (Math.hypot(m.x-h.x,m.y-h.y)<15) return {x:h.x,y:h.y,label:h.id};
+function findSnapPoint(m) {
+  const snapDistH = Math.max(15, 12 / camera.scale);
+  const snapDistS = Math.max(18, 14 / camera.scale);
+  for (const h of hives) {
+    if (Math.hypot(m.x - h.x, m.y - h.y) < snapDistH) return { x: h.x, y: h.y, label: h.id, ref: h };
   }
-  if (Math.hypot(m.x-server.x,m.y-server.y)<18) return {x:server.x,y:server.y,label:server.id};
+  for (const r of relays) {
+    if (Math.hypot(m.x - r.x, m.y - r.y) < snapDistH) return { x: r.x, y: r.y, label: r.id, ref: r };
+  }
+  if (Math.hypot(m.x - server.x, m.y - server.y) < snapDistS) return { x: server.x, y: server.y, label: server.id, ref: server };
   return null;
 }
-function updateMeasureResult(){
-  if (measurePts.length<2){
+
+function updateMeasureResult() {
+  if (measurePts.length < 2) {
     measureResult.textContent = '';
+    if (canvasMeasurePill) {
+      canvasMeasurePill.textContent = '';
+      canvasMeasurePill.style.display = 'none';
+    }
+    updateElevationProfile();
     return;
   }
-  const [a,b] = measurePts;
-  const d_px = Math.hypot(a.x-b.x, a.y-b.y);
+  const [a, b] = measurePts;
+  const d_px = Math.hypot(a.x - b.x, a.y - b.y);
   const d_m = d_px * metersPerPixel;
   const txt = `${d_px.toFixed(1)} px  —  ${d_m.toFixed(1)} m  @ ${metersPerPixel} m/px`;
   measureResult.textContent = txt;
+  if (canvasMeasurePill) {
+    canvasMeasurePill.textContent = txt;
+    canvasMeasurePill.style.display = 'block';
+  }
+  updateElevationProfile(true);
 }
 
 // Delete & reset
-function deleteSelection(){ if(!selected)return; if(selected.type==='obstacle'){ obstacles=obstacles.filter(o=>o!==selected.ref); spatialIndex.remove(selected.ref); path2DCache.delete(selected.ref.id);} else if(selected.type==='hive'){ hives=hives.filter(h=>h!==selected.ref); spatialIndex.remove(selected.ref);} setSelected(null); stateDirty=true; }
+function deleteSelection() {
+  if (!selected || selected.type === 'server') return;
+  if (selected.type === 'obstacle') {
+    obstacles = obstacles.filter(o => o !== selected.ref);
+    spatialIndex.remove(selected.ref);
+    path2DCache.delete(selected.ref.id);
+  } else if (selected.type === 'hive') {
+    hives = hives.filter(h => h !== selected.ref);
+  } else if (selected.type === 'relay') {
+    relays = relays.filter(r => r !== selected.ref);
+  }
+  invalidateRf(true);
+  recomputeNetwork();
+  setSelected(null);
+}
 if (deleteBtn) deleteBtn.addEventListener('click', deleteSelection);
-window.addEventListener('keydown', e=>{ if((e.key==='Delete'||e.key==='Backspace')&&selected){ e.preventDefault(); deleteSelection(); } });
-function resetStats(){ for (const k in stats) stats[k]=0; emittedAt.clear(); statsDirty=true; }
+
+function resetStats() {
+  for (const k in stats) stats[k] = 0;
+  emittedAt.clear();
+  statsDirty = true;
+}
 resetStatsBtn.addEventListener('click', resetStats);
-function resetBoard(){ hives=[]; obstacles=[]; waves=[]; spatialIndex.clear(); path2DCache.clear(); serverSeen.clear(); emittedAt.clear(); seqCounter=1; obsCounter=1; setSelected(null); logs.textContent=''; debugLogs.textContent=''; camera.x=0; camera.y=0; camera.scale=1; resetStats(); stateDirty=true; }
+
+function resetBoard() {
+  hives = [];
+  relays = [];
+  obstacles = [];
+  waves = [];
+  pendingRelays = [];
+  suggestedRelays = [];
+  if (clearSuggestBtn) clearSuggestBtn.style.display = 'none';
+  spatialIndex.clear();
+  path2DCache.clear();
+  serverSeen.clear();
+  emittedAt.clear();
+  seqCounter = 1;
+  obsCounter = 1;
+  hiveCounter = 1;
+  relayCounter = 1;
+  setPlaceMode(null);
+  setMeasureMode(false);
+  setSelected(null);
+  logs.textContent = '';
+  debugLogs.textContent = '';
+  camera.scale = 1;
+  camera.x = server.x - viewWidth / 2;
+  camera.y = server.y - viewHeight / 2;
+  resetStats();
+  invalidateRf(true);
+  recomputeNetwork();
+  updateElevationProfile();
+}
 if (resetBtn) resetBtn.addEventListener('click', resetBoard);
 
 // Export / Import / URL share
-function serializeState(){
+function bytesToBase64(bytes) {
+  let bin = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(bin);
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function serializeTerrainCompact(terrain) {
+  if (!terrain || !terrain.elevations) return null;
+  const len = terrain.width * terrain.height;
+  if (len <= 0 || len > 256 * 256) return null;
+  const minE = Number.isFinite(terrain.minElev) ? terrain.minElev : 0;
+  const maxE = Number.isFinite(terrain.maxElev) ? terrain.maxElev : minE;
+  const span = Math.max(0.1, maxE - minE);
+  const scale = span <= 6500 ? 10 : (65000 / span);
+  const quant = new Uint16Array(len);
+  const elev = terrain.elevations;
+  for (let i = 0; i < len; i++) {
+    quant[i] = clamp(Math.round((elev[i] - minE) * scale), 0, 65535);
+  }
   return {
-    version:6,
-    meta:{exportedAt:new Date().toISOString(), note:"LoRaHiveSim export", appVersion:APP_VERSION},
-    server,
-    settings:{waveSpeed,attenuation,baseRange,baseRxThresh,maxRetrans,sectors:SECTORS,lora,seqCounter,metersPerPixel,fMHz,txDbmDefault,realistic},
-    camera,
-    hives:hives.map(h=>({id:h.id,x:h.x,y:h.y,txPower:h.txPower??1,txPowerDbm:h.txPowerDbm??txDbmDefault,seenData:[...(h.seenData||[])],seenAck:[...(h.seenAck||[])]})),
-    obstacles:obstacles.map(o=>({id:o.id,x:o.x,y:o.y,radius:o.radius,loss:o.loss})),
-    serverSeen:[...serverSeen]
+    width: terrain.width,
+    height: terrain.height,
+    minX: terrain.minX,
+    minY: terrain.minY,
+    maxX: terrain.maxX,
+    maxY: terrain.maxY,
+    boundsLL: terrain.boundsLL || null,
+    minElev: minE,
+    maxElev: maxE,
+    scale,
+    source: terrain.source || 'dem',
+    preset: terrain.preset || null,
+    dataB64: bytesToBase64(new Uint8Array(quant.buffer))
   };
 }
-function downloadJSON(filename,obj){ const blob=new Blob([JSON.stringify(obj,null,2)],{type:"application/json"}); const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=filename; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url); }
-function updateExportArea(){ exportArea.value = JSON.stringify(serializeState(), null, 2); }
-exportBtn.addEventListener('click', ()=>{ const d=serializeState(); downloadJSON('lorahivesim.json', d); exportArea.value=JSON.stringify(d,null,2); });
-exportToZoneBtn.addEventListener('click', updateExportArea);
-copyExportBtn.addEventListener('click', async ()=>{ if(!exportArea.value) updateExportArea(); try{ await navigator.clipboard.writeText(exportArea.value);}catch(e){ debug('Clipboard error: '+e.message);} });
-importBtn.addEventListener('click', ()=> importFile.click());
-importFile.addEventListener('change', async (e)=>{ const f=e.target.files&&e.target.files[0]; if(!f)return; try{ const txt=await f.text(); const obj=JSON.parse(txt); loadState(obj, {fit:true}); updateExportArea(); }catch(err){ debug('Import error: '+err.message);} finally{ importFile.value=''; } });
-importFromZoneBtn.addEventListener('click', ()=>{ try{ const txt=importArea.value.trim(); if(!txt) throw new Error('Empty'); const obj=JSON.parse(txt); loadState(obj, {fit:true}); updateExportArea(); }catch(err){ debug('Import error: '+err.message);} });
-clearImportBtn.addEventListener('click', ()=>{ importArea.value=''; });
 
-function loadState(obj, opts){
-  if (!obj || typeof obj!=='object') throw new Error('Invalid object');
-  const s=obj.settings||{};
-  if (obj.server && isNum(obj.server.x)&&isNum(obj.server.y)){ server.x=obj.server.x; server.y=obj.server.y; }
-  if (obj.server && typeof obj.server.id==='string') server.id=obj.server.id;
-  if (isNum(obj.server?.txPowerDbm)) server.txPowerDbm = clamp(obj.server.txPowerDbm,0,30);
-  if (isNum(s.waveSpeed)) waveSpeed=clamp(s.waveSpeed,0.5,20);
-  if (isNum(s.attenuation)) attenuation=clamp(s.attenuation,0.0005,0.05);
-  if (isNum(s.baseRange)) baseRange=clamp(s.baseRange,80,4000);
-  if (isNum(s.baseRxThresh)) baseRxThresh=clamp(s.baseRxThresh,0.005,0.3);
-  if (isNum(s.maxRetrans)) maxRetrans=clamp(s.maxRetrans,0,10);
-  if (s.lora){ if(isNum(s.lora.sf)) lora.sf=clamp(s.lora.sf,7,12); if(isNum(+s.lora.bw)) lora.bw=(+s.lora.bw===125||+s.lora.bw===250||+s.lora.bw===500)?+s.lora.bw:125; if(isNum(+s.lora.cr)) lora.cr=clamp(+s.lora.cr,5,8); }
-  if (isNum(s.seqCounter)) seqCounter=Math.max(1,Math.floor(s.seqCounter));
-  if (obj.camera && isNum(obj.camera.x)&&isNum(obj.camera.y)&&isNum(obj.camera.scale)){ camera.x=obj.camera.x; camera.y=obj.camera.y; camera.scale=clamp(obj.camera.scale,minScale,maxScale); }
+function deserializeTerrainCompact(t) {
+  if (!t || typeof t !== 'object') return null;
+  const w = Math.floor(t.width);
+  const h = Math.floor(t.height);
+  if (!(w >= 2 && h >= 2 && w * h <= 384 * 384)) return null;
+  const len = w * h;
+  const elevations = new Float32Array(len);
+  const minE = Number.isFinite(t.minElev) ? t.minElev : 0;
+  const scale = Number.isFinite(t.scale) && t.scale > 0 ? t.scale : 10;
+
+  if (typeof t.dataB64 === 'string' && t.dataB64.length > 0) {
+    const bytes = base64ToBytes(t.dataB64);
+    if (bytes.byteLength < len * 2) return null;
+    const aligned = new Uint8Array(len * 2);
+    aligned.set(bytes.subarray(0, len * 2));
+    const quant = new Uint16Array(aligned.buffer);
+    for (let i = 0; i < len; i++) {
+      elevations[i] = minE + quant[i] / scale;
+    }
+  } else if (Array.isArray(t.elevations) && t.elevations.length >= len) {
+    for (let i = 0; i < len; i++) {
+      elevations[i] = Number.isFinite(Number(t.elevations[i])) ? Number(t.elevations[i]) : 0;
+    }
+  } else {
+    return null;
+  }
+
+  let compMin = Infinity, compMax = -Infinity;
+  for (let i = 0; i < len; i++) {
+    if (elevations[i] < compMin) compMin = elevations[i];
+    if (elevations[i] > compMax) compMax = elevations[i];
+  }
+
+  return {
+    width: w,
+    height: h,
+    minX: Number.isFinite(t.minX) ? t.minX : -400,
+    minY: Number.isFinite(t.minY) ? t.minY : -400,
+    maxX: Number.isFinite(t.maxX) ? t.maxX : 400,
+    maxY: Number.isFinite(t.maxY) ? t.maxY : 400,
+    boundsLL: t.boundsLL || null,
+    elevations,
+    minElev: Number.isFinite(compMin) ? compMin : minE,
+    maxElev: Number.isFinite(compMax) ? compMax : minE,
+    source: t.source || 'dem',
+    preset: t.preset || null
+  };
+}
+
+function serializeState(opts = { includeTerrain: true }) {
+  const includeTerrain = opts?.includeTerrain !== false;
+  const state = {
+    version: 9,
+    meta: { exportedAt: new Date().toISOString(), note: "LoRaHiveSim export", appVersion: APP_VERSION },
+    server: {
+      x: server.x,
+      y: server.y,
+      id: server.id,
+      txPowerDbm: server.txPowerDbm,
+      heightM: server.heightM,
+      antennaGainDbi: server.antennaGainDbi
+    },
+    settings: {
+      waveSpeed, attenuation, baseRange, baseRxThresh, maxRetrans,
+      sectors: SECTORS,
+      lora: { ...lora },
+      seqCounter,
+      hiveCounter,
+      relayCounter,
+      metersPerPixel,
+      fMHz,
+      txDbmDefault,
+      realistic,
+      propagationModel,
+      fadeMarginDb,
+      showLinks,
+      showCoverage,
+      shadowFading,
+      enforceDutyCycle,
+      useCumulativeAttenuation,
+      use3dObstacles,
+      MAX_OBSTACLE_DB
+    },
+    geoRef: { ...geoRef },
+    camera: { ...camera },
+    relays: relays.map(r => ({
+      id: r.id,
+      x: r.x,
+      y: r.y,
+      txPower: r.txPower ?? 1,
+      txPowerDbm: r.txPowerDbm ?? txDbmDefault,
+      heightM: r.heightM ?? 5,
+      antennaGainDbi: r.antennaGainDbi ?? 3,
+      seenData: [...(r.seenData || [])],
+      seenAck: [...(r.seenAck || [])]
+    })),
+    hives: hives.map(h => ({
+      id: h.id,
+      x: h.x,
+      y: h.y,
+      txPower: h.txPower ?? 1,
+      txPowerDbm: h.txPowerDbm ?? txDbmDefault,
+      heightM: h.heightM ?? 1.2,
+      antennaGainDbi: h.antennaGainDbi ?? 0,
+      canRelay: !!h.canRelay,
+      seenData: [...(h.seenData || [])],
+      seenAck: [...(h.seenAck || [])]
+    })),
+    obstacles: obstacles.map(o => {
+      const k = getObstacleAlpha(o);
+      const heightM = isNum(o.heightM) ? o.heightM : getMaterialDefaultHeight(o.material);
+      if (o.type === 'polygon') {
+        return {
+          id: o.id,
+          type: 'polygon',
+          points: o.points.map(pt => ({ x: pt.x, y: pt.y })),
+          material: o.material || 'default',
+          heightM,
+          k,
+          absorption: k,
+          loss: o.loss
+        };
+      }
+      return {
+        id: o.id,
+        type: 'circle',
+        x: o.x,
+        y: o.y,
+        radius: o.radius,
+        material: o.material || 'default',
+        heightM,
+        k,
+        absorption: k,
+        loss: o.loss
+      };
+    }),
+    serverSeen: [...serverSeen]
+  };
+  if (includeTerrain && currentTerrain) {
+    const packed = serializeTerrainCompact(currentTerrain);
+    if (packed) state.terrain = packed;
+  }
+  return state;
+}
+
+function downloadJSON(filename, obj) {
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+function updateExportArea() { exportArea.value = JSON.stringify(serializeState({ includeTerrain: true }), null, 2); }
+exportBtn.addEventListener('click', () => {
+  const d = serializeState({ includeTerrain: true });
+  downloadJSON('lorahivesim.json', d);
+  exportArea.value = JSON.stringify(d, null, 2);
+});
+exportToZoneBtn.addEventListener('click', updateExportArea);
+copyExportBtn.addEventListener('click', async () => {
+  if (!exportArea.value) updateExportArea();
+  try { await navigator.clipboard.writeText(exportArea.value); }
+  catch (e) { debug('Clipboard error: ' + e.message); }
+});
+importBtn.addEventListener('click', () => importFile.click());
+importFile.addEventListener('change', async (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  try {
+    const txt = await f.text();
+    const obj = JSON.parse(txt);
+    loadState(obj, { fit: true });
+    updateExportArea();
+  } catch (err) {
+    debug('Import error: ' + err.message);
+  } finally {
+    importFile.value = '';
+  }
+});
+importFromZoneBtn.addEventListener('click', () => {
+  try {
+    const txt = importArea.value.trim();
+    if (!txt) throw new Error('Empty');
+    const obj = JSON.parse(txt);
+    loadState(obj, { fit: true });
+    updateExportArea();
+  } catch (err) {
+    debug('Import error: ' + err.message);
+  }
+});
+clearImportBtn.addEventListener('click', () => { importArea.value = ''; });
+
+function loadState(obj, opts) {
+  if (!obj || typeof obj !== 'object') throw new Error('Invalid object');
+  const s = obj.settings || {};
+  if (obj.server && isNum(obj.server.x) && isNum(obj.server.y)) { server.x = obj.server.x; server.y = obj.server.y; }
+  if (obj.server && typeof obj.server.id === 'string' && obj.server.id.trim()) server.id = obj.server.id;
+  if (isNum(obj.server?.txPowerDbm)) server.txPowerDbm = clamp(obj.server.txPowerDbm, 0, 30);
+  if (isNum(obj.server?.heightM)) server.heightM = clamp(obj.server.heightM, 0.2, 50);
+  if (isNum(obj.server?.antennaGainDbi)) server.antennaGainDbi = clamp(obj.server.antennaGainDbi, -5, 15);
+  if (isNum(s.waveSpeed)) waveSpeed = clamp(s.waveSpeed, 0.5, 20);
+  if (isNum(s.attenuation)) attenuation = clamp(s.attenuation, 0.0005, 0.05);
+  if (isNum(s.baseRange)) baseRange = clamp(s.baseRange, 80, 4000);
+  if (isNum(s.baseRxThresh)) baseRxThresh = clamp(s.baseRxThresh, 0.005, 0.3);
+  if (isNum(s.maxRetrans)) maxRetrans = clamp(s.maxRetrans, 0, 10);
+  if (s.lora) {
+    if (isNum(+s.lora.sf)) lora.sf = clamp(Math.round(+s.lora.sf), 7, 12);
+    if (isNum(+s.lora.bw)) lora.bw = (+s.lora.bw === 125 || +s.lora.bw === 250 || +s.lora.bw === 500) ? +s.lora.bw : 125;
+    if (isNum(+s.lora.cr)) lora.cr = clamp(Math.round(+s.lora.cr), 5, 8);
+  }
+  if (isNum(s.seqCounter)) seqCounter = Math.max(1, Math.floor(s.seqCounter));
+  if (obj.camera && isNum(obj.camera.x) && isNum(obj.camera.y) && isNum(obj.camera.scale)) {
+    camera.x = obj.camera.x;
+    camera.y = obj.camera.y;
+    camera.scale = clamp(obj.camera.scale, minScale, maxScale);
+  }
   if (isNum(s.metersPerPixel)) metersPerPixel = clamp(s.metersPerPixel, 0.001, 10000);
   if (isNum(s.fMHz)) fMHz = clamp(s.fMHz, 100, 10000);
   if (isNum(s.txDbmDefault)) txDbmDefault = clamp(s.txDbmDefault, 0, 30);
-  realistic = !!s.realistic; realisticChk.checked = realistic;
-  mppInput.value = metersPerPixel; freqInput.value = fMHz; txDbmInput.value = txDbmDefault;
+  if (typeof s.realistic === 'boolean') realistic = s.realistic;
+  if (typeof s.propagationModel === 'string' && PROPAGATION_MODELS[s.propagationModel]) propagationModel = s.propagationModel;
+  if (isNum(s.fadeMarginDb)) fadeMarginDb = clamp(s.fadeMarginDb, 0, 25);
+  if (typeof s.showLinks === 'boolean') showLinks = s.showLinks;
+  if (typeof s.showCoverage === 'boolean') showCoverage = s.showCoverage;
+  if (typeof s.shadowFading === 'boolean') shadowFading = s.shadowFading;
+  if (typeof s.enforceDutyCycle === 'boolean') enforceDutyCycle = s.enforceDutyCycle;
+  if (typeof s.useCumulativeAttenuation === 'boolean') useCumulativeAttenuation = s.useCumulativeAttenuation;
+  if (typeof s.use3dObstacles === 'boolean') use3dObstacles = s.use3dObstacles;
+  if (isNum(s.MAX_OBSTACLE_DB)) MAX_OBSTACLE_DB = clamp(s.MAX_OBSTACLE_DB, 5, 80);
 
-  hives=(obj.hives||[]).map(h=>{ const x=isNum(h.x)?h.x:0,y=isNum(h.y)?h.y:0; const id=(typeof h.id==='string'&&h.id.trim())?h.id:`Hive ${Math.random().toFixed(4)}`; const txPower=isNum(h.txPower)?clamp(h.txPower,0.2,2):1; const seenData=new Set(Array.isArray(h.seenData)?h.seenData.filter(s=>typeof s==='string'):[]); const seenAck=new Set(Array.isArray(h.seenAck)?h.seenAck.filter(s=>typeof s==='string'):[]); const txPowerDbm=isNum(h.txPowerDbm)?clamp(h.txPowerDbm,0,30):txDbmDefault; return {x,y,id,txPower,txPowerDbm,seenData,seenAck,ackPulses:[]}; });
-  obstacles=(obj.obstacles||[]).map(o=>{ const id=Number.isInteger(o.id)?o.id:null; const x=isNum(o.x)?o.x:0, y=isNum(o.y)?o.y:0; const radius=isNum(o.radius)?clamp(o.radius,5,240):40; const loss=isNum(o.loss)?clamp(o.loss,0,0.95):0.5; return {id,x,y,radius,loss}; });
-  const maxId = obstacles.reduce((m,o)=>Math.max(m,Number.isInteger(o.id)?o.id:0),0); obsCounter=maxId+1; for (const o of obstacles){ if(!Number.isInteger(o.id)) o.id=obsCounter++; }
+  if (obj.geoRef && typeof obj.geoRef === 'object') {
+    geoRef.enabled = !!obj.geoRef.enabled;
+    if (isNum(obj.geoRef.originLat)) geoRef.originLat = clamp(obj.geoRef.originLat, -85, 85);
+    if (isNum(obj.geoRef.originLon)) geoRef.originLon = clamp(obj.geoRef.originLon, -180, 180);
+    if (isNum(obj.geoRef.radiusKm)) geoRef.radiusKm = clamp(obj.geoRef.radiusKm, 0.5, 50);
+    geoRef.placeName = typeof obj.geoRef.placeName === 'string' ? obj.geoRef.placeName : '';
+    geoRef.basemap = (typeof obj.geoRef.basemap === 'string' && BASEMAP_LAYERS[obj.geoRef.basemap]) ? obj.geoRef.basemap : 'none';
+    if (isNum(obj.geoRef.basemapOpacity)) geoRef.basemapOpacity = clamp(obj.geoRef.basemapOpacity, 0.1, 1);
+    if (typeof obj.geoRef.showHillshade === 'boolean') geoRef.showHillshade = obj.geoRef.showHillshade;
+  }
+
+  suggestedRelays = [];
+  if (clearSuggestBtn) clearSuggestBtn.style.display = 'none';
+  if (obj.terrain) {
+    currentTerrain = deserializeTerrainCompact(obj.terrain);
+    if (currentTerrain && renderHillshadeCanvas) {
+      renderHillshadeCanvas(currentTerrain, hillshadeCanvas, metersPerPixel);
+    }
+  } else {
+    currentTerrain = null;
+    hillshadeCanvas.width = 0;
+    hillshadeCanvas.height = 0;
+  }
+
+  syncAllUiFromModel();
+
+  relays = (obj.relays || []).map((r, idx) => {
+    const x = isNum(r.x) ? r.x : 0;
+    const y = isNum(r.y) ? r.y : 0;
+    const id = (typeof r.id === 'string' && r.id.trim()) ? r.id.trim() : `Relay ${idx + 1}`;
+    const txPwr = isNum(r.txPower) ? clamp(r.txPower, 0.2, 2) : 1;
+    const txPowerDbm = isNum(r.txPowerDbm) ? clamp(r.txPowerDbm, 0, 30) : txDbmDefault;
+    const heightM = isNum(r.heightM) ? clamp(r.heightM, 0.2, 50) : 5;
+    const antennaGainDbi = isNum(r.antennaGainDbi) ? clamp(r.antennaGainDbi, -5, 15) : 3;
+    const seenData = new Set(Array.isArray(r.seenData) ? r.seenData.filter(v => typeof v === 'string') : []);
+    const seenAck = new Set(Array.isArray(r.seenAck) ? r.seenAck.filter(v => typeof v === 'string') : []);
+    return { x, y, id, role: 'relay', txPower: txPwr, txPowerDbm, heightM, antennaGainDbi, canRelay: true, seenData, seenAck, ackPulses: [], dutyBlockedUntil: 0 };
+  });
+
+  let maxRelayNum = 0;
+  for (const r of relays) {
+    const m = /^Relay\s+(\d+)$/i.exec(r.id);
+    if (m) maxRelayNum = Math.max(maxRelayNum, parseInt(m[1], 10));
+  }
+  relayCounter = Math.max(
+    isNum(s.relayCounter) ? Math.floor(s.relayCounter) : 1,
+    maxRelayNum + 1,
+    relays.length + 1
+  );
+
+  hives = (obj.hives || []).map((h, idx) => {
+    const x = isNum(h.x) ? h.x : 0;
+    const y = isNum(h.y) ? h.y : 0;
+    const id = (typeof h.id === 'string' && h.id.trim()) ? h.id.trim() : `Hive ${idx + 1}`;
+    const txPwr = isNum(h.txPower) ? clamp(h.txPower, 0.2, 2) : 1;
+    const txPowerDbm = isNum(h.txPowerDbm) ? clamp(h.txPowerDbm, 0, 30) : txDbmDefault;
+    const heightM = isNum(h.heightM) ? clamp(h.heightM, 0.2, 50) : 1.2;
+    const antennaGainDbi = isNum(h.antennaGainDbi) ? clamp(h.antennaGainDbi, -5, 15) : 0;
+    const canRelay = h.canRelay !== undefined ? !!h.canRelay : true;
+    const seenData = new Set(Array.isArray(h.seenData) ? h.seenData.filter(v => typeof v === 'string') : []);
+    const seenAck = new Set(Array.isArray(h.seenAck) ? h.seenAck.filter(v => typeof v === 'string') : []);
+    return { x, y, id, role: 'hive', txPower: txPwr, txPowerDbm, heightM, antennaGainDbi, canRelay, seenData, seenAck, ackPulses: [], dutyBlockedUntil: 0 };
+  });
+
+  let maxHiveNum = 0;
+  for (const h of hives) {
+    const m = /^Hive\s+(\d+)$/i.exec(h.id);
+    if (m) maxHiveNum = Math.max(maxHiveNum, parseInt(m[1], 10));
+  }
+  hiveCounter = Math.max(
+    isNum(s.hiveCounter) ? Math.floor(s.hiveCounter) : 1,
+    maxHiveNum + 1,
+    hives.length + 1
+  );
+
+  obstacles = [];
+  for (const o of (obj.obstacles || [])) {
+    if (!o || typeof o !== 'object') continue;
+    const id = Number.isInteger(o.id) ? o.id : null;
+    const mat = (typeof o.material === 'string' && MATERIALS[o.material]) ? o.material : 'default';
+    const k = isNum(o.k) ? clamp(o.k, 0, 5)
+      : (isNum(o.absorption) ? clamp(o.absorption, 0, 5)
+      : (isNum(o.loss) ? clamp(o.loss * 10, 0, 5) : getMaterialAlpha(mat)));
+    const loss = isNum(o.loss) ? clamp(o.loss, 0, 0.95) : clamp(k * 0.1, 0, 0.95);
+    const heightM = isNum(o.heightM) ? clamp(o.heightM, 0, 300) : getMaterialDefaultHeight(mat);
+
+    if (o.type === 'polygon' && Array.isArray(o.points)) {
+      const pts = cleanPolygonRing(o.points.filter(pt => pt && isNum(pt.x) && isNum(pt.y)));
+      if (pts.length >= 3) {
+        obstacles.push({
+          id,
+          type: 'polygon',
+          points: pts,
+          bounds: getPolygonBounds(pts),
+          material: mat,
+          heightM,
+          k,
+          absorption: k,
+          loss
+        });
+      }
+    } else {
+      const x = isNum(o.x) ? o.x : 0;
+      const y = isNum(o.y) ? o.y : 0;
+      const radius = isNum(o.radius) ? clamp(o.radius, 5, 500) : 40;
+      obstacles.push({
+        id,
+        type: 'circle',
+        x,
+        y,
+        radius,
+        material: mat,
+        heightM,
+        k,
+        absorption: k,
+        loss
+      });
+    }
+  }
+
+  const maxId = obstacles.reduce((m, o) => Math.max(m, Number.isInteger(o.id) ? o.id : 0), 0);
+  obsCounter = maxId + 1;
+  for (const o of obstacles) {
+    if (!Number.isInteger(o.id)) o.id = obsCounter++;
+  }
+
+  spatialIndex.clear();
+  path2DCache.clear();
+  for (const o of obstacles) {
+    spatialIndex.add(o);
+  }
 
   serverSeen.clear();
-  if (Array.isArray(obj.serverSeen)) for (const k of obj.serverSeen) if (typeof k==='string') serverSeen.add(k);
-  waves=[]; setSelected(null); stateDirty=true; statsDirty=true;
+  if (Array.isArray(obj.serverSeen)) {
+    for (const k of obj.serverSeen) {
+      if (typeof k === 'string') serverSeen.add(k);
+    }
+  }
 
-  if (opts && opts.fit){ try{ fitCameraToBounds(getWorldBounds()); }catch(e){} }
-  focusServer('fit', 600);
+  waves = [];
+  pendingRelays = [];
+  invalidateRf(true);
+  recomputeNetwork();
+  setSelected(null);
+  updateSelectionAltitudes();
+  updateElevationProfile();
+  statsDirty = true;
+
+  if (opts && opts.fit) {
+    if (currentTerrain) {
+      fitCameraToBounds(currentTerrain, 40);
+    } else if (hives.length > 0 || relays.length > 0 || obstacles.length > 0) {
+      fitCameraToBounds(getWorldBounds());
+    } else {
+      focusServer('fit', 600);
+    }
+  }
 }
 
-// URL share
-function encodeToUrl(){ const b64=btoa(unescape(encodeURIComponent(JSON.stringify(serializeState())))); return `${location.origin}${location.pathname}#data=${b64}`; }
-async function copyShareUrl(){ try{ const url=encodeToUrl(); history.replaceState(null,'',url); await navigator.clipboard.writeText(url);}catch(e){ debug('URL copy error: '+e.message); } }
-function loadFromUrl(){ try{ const h=location.hash; if(!h||!h.startsWith('#data=')) return; const json=decodeURIComponent(escape(atob(h.slice(6)))); loadState(JSON.parse(json), {fit:true}); updateExportArea(); }catch(e){ debug('URL load error: '+e.message); } }
+// URL share (UTF-8 TextEncoder/TextDecoder safe base64)
+function utf8ToBase64(str) {
+  return bytesToBase64(new TextEncoder().encode(str));
+}
+
+function base64ToUtf8(b64) {
+  return new TextDecoder().decode(base64ToBytes(b64));
+}
+
+function encodeToUrl() {
+  const b64 = utf8ToBase64(JSON.stringify(serializeState({ includeTerrain: false })));
+  return `${location.origin}${location.pathname}#data=${b64}`;
+}
+async function copyShareUrl() {
+  try {
+    const url = encodeToUrl();
+    history.replaceState(null, '', url);
+    await navigator.clipboard.writeText(url);
+  } catch (e) {
+    debug('URL copy error: ' + e.message);
+  }
+}
+function loadFromUrl() {
+  try {
+    const h = location.hash;
+    if (!h || !h.startsWith('#data=')) return;
+    const json = base64ToUtf8(h.slice(6));
+    loadState(JSON.parse(json), { fit: true });
+    updateExportArea();
+  } catch (e) {
+    debug('URL load error: ' + e.message);
+  }
+}
 copyShareUrlBtn.addEventListener('click', copyShareUrl);
 loadFromUrlBtn.addEventListener('click', loadFromUrl);
 if (location.hash && location.hash.startsWith('#data=')) loadFromUrl();
 
 // Accordions
-accHeader.addEventListener('click', ()=>{ const isOpen=accBody.classList.contains('open'); accBody.classList.toggle('open', !isOpen); accHeader.classList.toggle('open', !isOpen); });
-geoHeader.addEventListener('click', ()=>{ const isOpen=geoBody.classList.contains('open'); geoBody.classList.toggle('open', !isOpen); geoHeader.classList.toggle('open', !isOpen); });
+accHeader.addEventListener('click', () => {
+  const isOpen = accBody.classList.contains('open');
+  accBody.classList.toggle('open', !isOpen);
+  accHeader.classList.toggle('open', !isOpen);
+});
+geoHeader.addEventListener('click', () => {
+  const isOpen = geoBody.classList.contains('open');
+  geoBody.classList.toggle('open', !isOpen);
+  geoHeader.classList.toggle('open', !isOpen);
+});
 
-// LoRa bindings
-sfInput.value=lora.sf; bwInput.value=lora.bw; crInput.value=lora.cr; mppInput.value=metersPerPixel;
-realisticChk.checked = realistic;
-sfInput.addEventListener('input', ()=>{ lora.sf=clamp(+sfInput.value,7,12); stateDirty=true; statsDirty=true; });
-bwInput.addEventListener('change', ()=>{ lora.bw=(+bwInput.value===125||+bwInput.value===250||+bwInput.value===500)?+bwInput.value:125; stateDirty=true; statsDirty=true; });
-crInput.addEventListener('change', ()=>{ lora.cr=clamp(+crInput.value,5,8); stateDirty=true; statsDirty=true; });
-mppInput.addEventListener('input', ()=>{ metersPerPixel = clamp(+mppInput.value,0.001,10000); geoMPP.value = metersPerPixel; stateDirty=true; });
-realisticChk.addEventListener('change', ()=>{ realistic = realisticChk.checked; stateDirty=true; });
-freqInput.addEventListener('input', ()=>{ fMHz = clamp(+freqInput.value,100,10000); stateDirty=true; });
-txDbmInput.addEventListener('input', ()=>{ txDbmDefault = clamp(+txDbmInput.value,0,30); server.txPowerDbm = txDbmDefault; for (const h of hives){ if (!isNum(h.txPowerDbm)) h.txPowerDbm=txDbmDefault; } stateDirty=true; });
+// LoRa & Propagation bindings
+if (propModelInput) {
+  propModelInput.addEventListener('change', () => {
+    propagationModel = PROPAGATION_MODELS[propModelInput.value] ? propModelInput.value : 'two_ray';
+    invalidateRf(true);
+    recomputeNetwork();
+  });
+}
+sfInput.addEventListener('input', () => {
+  const v = Number(sfInput.value);
+  if (!Number.isFinite(v)) return;
+  lora.sf = clamp(Math.round(v), 7, 12);
+  invalidateRf(true);
+  recomputeNetwork();
+  statsDirty = true;
+});
+bwInput.addEventListener('change', () => {
+  const v = +bwInput.value;
+  lora.bw = (v === 125 || v === 250 || v === 500) ? v : 125;
+  invalidateRf(true);
+  recomputeNetwork();
+  statsDirty = true;
+});
+crInput.addEventListener('change', () => {
+  lora.cr = clamp(Math.round(+crInput.value), 5, 8);
+  stateDirty = true;
+  statsDirty = true;
+});
+mppInput.addEventListener('input', () => {
+  const v = Number(mppInput.value);
+  if (!Number.isFinite(v) || v <= 0) return;
+  metersPerPixel = clamp(v, 0.001, 10000);
+  if (geoMPP) geoMPP.value = metersPerPixel;
+  if (currentTerrain) {
+    if (currentTerrain.boundsLL) {
+      const nw = llToXY(currentTerrain.boundsLL.north, currentTerrain.boundsLL.west, geoRef.originLat, geoRef.originLon, metersPerPixel);
+      const se = llToXY(currentTerrain.boundsLL.south, currentTerrain.boundsLL.east, geoRef.originLat, geoRef.originLon, metersPerPixel);
+      currentTerrain.minX = nw.x;
+      currentTerrain.maxX = se.x;
+      currentTerrain.minY = nw.y;
+      currentTerrain.maxY = se.y;
+    }
+    if (renderHillshadeCanvas) {
+      renderHillshadeCanvas(currentTerrain, hillshadeCanvas, metersPerPixel);
+    }
+  }
+  if (measurePts.length === 2) updateMeasureResult();
+  invalidateRf(true);
+  recomputeNetwork();
+});
+realisticChk.addEventListener('change', () => {
+  realistic = realisticChk.checked;
+  invalidateRf(true);
+});
+freqInput.addEventListener('input', () => {
+  const v = Number(freqInput.value);
+  if (!Number.isFinite(v)) return;
+  fMHz = clamp(v, 100, 10000);
+  invalidateRf(true);
+  recomputeNetwork();
+});
+txDbmInput.addEventListener('input', () => {
+  const v = Number(txDbmInput.value);
+  if (!Number.isFinite(v)) return;
+  txDbmDefault = clamp(v, 0, 30);
+  server.txPowerDbm = txDbmDefault;
+  for (const h of hives) h.txPowerDbm = txDbmDefault;
+  for (const r of relays) r.txPowerDbm = txDbmDefault;
+  invalidateRf(true);
+  recomputeNetwork();
+});
+if (fadeMarginInput) {
+  fadeMarginInput.addEventListener('input', () => {
+    const v = Number(fadeMarginInput.value);
+    if (!Number.isFinite(v)) return;
+    fadeMarginDb = clamp(v, 0, 25);
+    invalidateRf(true);
+    recomputeNetwork();
+  });
+}
+if (showLinksChk) {
+  showLinksChk.addEventListener('change', () => {
+    showLinks = showLinksChk.checked;
+    stateDirty = true;
+  });
+}
+if (showCoverageChk) {
+  showCoverageChk.addEventListener('change', () => {
+    setCoverageEnabled(showCoverageChk.checked);
+  });
+}
+if (shadowFadingChk) {
+  shadowFadingChk.addEventListener('change', () => {
+    shadowFading = shadowFadingChk.checked;
+    stateDirty = true;
+  });
+}
+if (dutyCycleChk) {
+  dutyCycleChk.addEventListener('change', () => {
+    enforceDutyCycle = dutyCycleChk.checked;
+    stateDirty = true;
+  });
+}
 
 // Geo import
-function llToXY(lat, lon, originLat, originLon, mpp){
-  const R=6378137; const dLat=(lat-originLat)*Math.PI/180; const dLon=(lon-originLon)*Math.PI/180;
-  const x=R*dLon*Math.cos(originLat*Math.PI/180); const y=R*dLat;
-  return { x: x/mpp, y: -y/mpp };
-}
-loadGeoBtn.addEventListener('click', ()=>{
-  try{
+loadGeoBtn.addEventListener('click', () => {
+  try {
     const originLat = parseFloat(geoLat.value);
     const originLon = parseFloat(geoLon.value);
     const mpp = parseFloat(geoMPP.value);
-    const optimize = geoOptimize?.checked || false;
+    if (!Number.isFinite(originLat) || !Number.isFinite(originLon) || !Number.isFinite(mpp) || mpp <= 0) {
+      throw new Error('Invalid origin coordinates or meters/pixel');
+    }
+
+    const optimize = geoOptimize?.checked ?? true;
     const tolerance = parseFloat(geoTolerance?.value || 1);
-    
-    metersPerPixel = mpp; 
+    const simplifyToleranceMeters = Number.isFinite(tolerance) ? Math.max(0, tolerance) : 1;
+
+    metersPerPixel = clamp(mpp, 0.001, 10000);
     mppInput.value = metersPerPixel;
+    if (measurePts.length === 2) updateMeasureResult();
 
     const text = geoJsonArea.value;
     const textSize = new Blob([text]).size;
-    
-    // Use Web Worker for large files or if optimization is enabled
-    if (optimize && textSize > 50000) { // > 50KB
+
+    if (optimize && textSize > 50000) {
       importGeoJSONAsync(text, {
         originLat,
         originLon,
-        metersPerPixel: mpp,
-        simplifyTolerance: tolerance / 111000, // Convert meters to degrees (approx)
-        minAreaDeg2: 5e-8,
+        metersPerPixel,
+        simplifyToleranceMeters,
+        minAreaM2: 4,
         batchSize: 1000
       });
     } else {
-      // Fallback to synchronous import for small files
-      importGeoJSONSync(text, originLat, originLon, mpp);
+      importGeoJSONSync(text, originLat, originLon, metersPerPixel);
     }
-  }catch(e){ debug('Geo import error: '+e.message); }
+  } catch (e) {
+    debug('Geo import error: ' + e.message);
+  }
 });
 
 function importGeoJSONAsync(text, options) {
-  // Initialize worker if needed
   if (!geoWorker) {
     try {
       geoWorker = new Worker('geo-import-worker.js');
       geoWorker.onmessage = handleWorkerMessage;
       geoWorker.onerror = (error) => {
-        debug('Worker error: ' + error.message);
+        debug('Worker error: ' + (error.message || 'Unknown worker error'));
         geoProgress.style.display = 'none';
+        loadGeoBtn.disabled = false;
       };
     } catch (e) {
       debug('Worker creation failed, falling back to sync import: ' + e.message);
@@ -1461,17 +3819,11 @@ function importGeoJSONAsync(text, options) {
       return;
     }
   }
-  
-  // Show progress and start worker
+
   geoProgress.style.display = 'block';
   geoProgressText.textContent = 'Parsing GeoJSON...';
   loadGeoBtn.disabled = true;
-  
-  // Clear existing data
-  obstacles = [];
-  spatialIndex.clear();
-  path2DCache.clear();
-  
+
   geoWorker.postMessage({
     type: 'parse',
     payload: { text, options }
@@ -1479,9 +3831,20 @@ function importGeoJSONAsync(text, options) {
 }
 
 function handleWorkerMessage(e) {
-  const { type, payload } = e.data;
-  
-  if (type === 'batch') {
+  const { type, payload } = e.data || {};
+
+  if (type === 'start') {
+    if (payload && payload.hasPolygons) {
+      obstacles = [];
+      spatialIndex.clear();
+      path2DCache.clear();
+      waves = [];
+      pendingRelays = [];
+      setSelected(null);
+      invalidateRf(true);
+    }
+    geoProgressText.textContent = `0 / ${payload?.total ?? 0} features processed`;
+  } else if (type === 'batch') {
     addObstaclesBatch(payload);
   } else if (type === 'progress') {
     geoProgressText.textContent = `${payload.processed} / ${payload.total} features processed`;
@@ -1489,13 +3852,12 @@ function handleWorkerMessage(e) {
     geoProgress.style.display = 'none';
     loadGeoBtn.disabled = false;
     log(`GeoJSON import complete: ${payload.count} features processed from ${payload.features} total`);
-    
-    // Fit view to imported data
-    try {
+    invalidateRf(true);
+    recomputeNetwork();
+    if (hives.length > 0 || relays.length > 0 || obstacles.length > 0) {
       fitCameraToBounds(getWorldBounds());
+    } else {
       focusServer('fit', 600);
-    } catch (e) {
-      debug('Auto-fit error: ' + e.message);
     }
   } else if (type === 'error') {
     geoProgress.style.display = 'none';
@@ -1505,86 +3867,655 @@ function handleWorkerMessage(e) {
 }
 
 function importGeoJSONSync(text, originLat, originLon, mpp) {
-  // Original synchronous implementation (simplified)
   const obj = JSON.parse(text);
-  if (!obj || obj.type!=='FeatureCollection') throw new Error('Must be a FeatureCollection');
+  if (!obj || obj.type !== 'FeatureCollection' || !Array.isArray(obj.features)) {
+    throw new Error('Must be a GeoJSON FeatureCollection');
+  }
 
-  let bminX=Infinity,bminY=Infinity,bmaxX=-Infinity,bmaxY=-Infinity;
+  const hasPolygons = obj.features.some(f => {
+    const gt = f && f.geometry && f.geometry.type;
+    return gt === 'Polygon' || gt === 'MultiPolygon';
+  });
+  if (hasPolygons) {
+    obstacles = [];
+    spatialIndex.clear();
+    path2DCache.clear();
+    waves = [];
+    pendingRelays = [];
+    setSelected(null);
+  }
 
-  for (const f of obj.features || []){
-    const g=f.geometry||{}, p=f.properties||{};
-    if (g.type==='Point'){
-      const [lon,lat]=g.coordinates;
-      const xy=llToXY(lat,lon,originLat,originLon,mpp);
-      bminX=Math.min(bminX,xy.x); bminY=Math.min(bminY,xy.y); bmaxX=Math.max(bmaxX,xy.x); bmaxY=Math.max(bmaxY,xy.y);
-      if ((p.name||'').toLowerCase()==='server'){ server.x=xy.x; server.y=xy.y; }
-      else { const nh={x:xy.x,y:xy.y,id:`Hive ${hives.length+1}`,txPower:1,seenData:new Set(),seenAck:new Set(),ackPulses:[], txPowerDbm: txDbmDefault}; hives.push(nh); spatialIndex.add(nh); }
-    } else if (g.type==='Polygon' || g.type==='MultiPolygon'){
-      const polygons = g.type==='Polygon' ? [g.coordinates] : g.coordinates;
-      
+  let bminX = Infinity, bminY = Infinity, bmaxX = -Infinity, bmaxY = -Infinity;
+  let importedCount = 0;
+
+  for (const f of obj.features) {
+    const g = (f && f.geometry) || {};
+    const p = (f && f.properties) || {};
+
+    if (g.type === 'Point' && Array.isArray(g.coordinates) && g.coordinates.length >= 2) {
+      const lon = Number(g.coordinates[0]);
+      const lat = Number(g.coordinates[1]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      const xy = llToXY(lat, lon, originLat, originLon, mpp);
+      bminX = Math.min(bminX, xy.x); bminY = Math.min(bminY, xy.y);
+      bmaxX = Math.max(bmaxX, xy.x); bmaxY = Math.max(bmaxY, xy.y);
+      const nm = (p.name || '').toLowerCase();
+      const role = (p.role || '').toLowerCase();
+      if (nm === 'server') {
+        server.x = xy.x;
+        server.y = xy.y;
+      } else if (role === 'relay' || nm.startsWith('relay')) {
+        relays.push({
+          x: xy.x, y: xy.y,
+          id: nextRelayId(),
+          role: 'relay',
+          txPower: 1,
+          txPowerDbm: txDbmDefault,
+          heightM: 5,
+          antennaGainDbi: 3,
+          canRelay: true,
+          seenData: new Set(),
+          seenAck: new Set(),
+          ackPulses: [],
+          dutyBlockedUntil: 0
+        });
+      } else {
+        hives.push({
+          x: xy.x, y: xy.y,
+          id: nextHiveId(),
+          role: 'hive',
+          txPower: 1,
+          txPowerDbm: txDbmDefault,
+          heightM: 1.2,
+          antennaGainDbi: 0,
+          canRelay: p.canRelay !== undefined ? !!p.canRelay : true,
+          seenData: new Set(),
+          seenAck: new Set(),
+          ackPulses: [],
+          dutyBlockedUntil: 0
+        });
+      }
+      importedCount++;
+    } else if ((g.type === 'Polygon' || g.type === 'MultiPolygon') && Array.isArray(g.coordinates)) {
+      const polygons = g.type === 'Polygon' ? [g.coordinates] : g.coordinates;
+
       for (const polygonCoords of polygons) {
-        const points = [];
-        for (const [lon,lat] of polygonCoords[0]) {
-          const xy = llToXY(lat, lon, originLat, originLon, mpp);
-          points.push({x: xy.x, y: xy.y});
+        if (!Array.isArray(polygonCoords) || !Array.isArray(polygonCoords[0])) continue;
+        const rawPoints = [];
+        for (const coord of polygonCoords[0]) {
+          if (!Array.isArray(coord) || coord.length < 2) continue;
+          const lon = Number(coord[0]);
+          const lat = Number(coord[1]);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          rawPoints.push(llToXY(lat, lon, originLat, originLon, mpp));
         }
-        
-        if (points.length >= 3) {
+
+        const points = cleanPolygonRing(rawPoints);
+        if (points.length >= 3 && polygonAreaXY(points) > 0) {
           const bounds = getPolygonBounds(points);
-          bminX=Math.min(bminX,bounds.minX); bminY=Math.min(bminY,bounds.minY); 
-          bmaxX=Math.max(bmaxX,bounds.maxX); bmaxY=Math.max(bmaxY,bounds.maxY);
-          
-          const { material, k } = p.material ? 
-            { material: p.material, k: getMaterialAlpha(p.material) } : 
-            mapGeoFeatureToMaterial(p);
-          
-          const absorption = p.absorption ? clamp(+p.absorption, 0.00001, 5) : k;
-          const loss = p.loss ? clamp(+p.loss, 0, 0.95) : absorption * 0.1;
-          
-          const no={id:obsCounter++, type:'polygon', points, loss, absorption, bounds, material, k}; 
+          bminX = Math.min(bminX, bounds.minX); bminY = Math.min(bminY, bounds.minY);
+          bmaxX = Math.max(bmaxX, bounds.maxX); bmaxY = Math.max(bmaxY, bounds.maxY);
+
+          let material, k;
+          if (typeof p.material === 'string' && p.material.trim()) {
+            material = MATERIALS[p.material.trim()] ? p.material.trim() : 'default';
+            k = getMaterialAlpha(material);
+          } else {
+            const mapped = mapGeoFeatureToMaterial(p);
+            material = mapped.material;
+            k = mapped.k;
+          }
+
+          const rawK = (p.k !== undefined && p.k !== null && p.k !== '') ? Number(p.k) : NaN;
+          const rawAbs = (p.absorption !== undefined && p.absorption !== null && p.absorption !== '') ? Number(p.absorption) : NaN;
+          const absorption = Number.isFinite(rawK)
+            ? clamp(rawK, 0, 5)
+            : (Number.isFinite(rawAbs) ? clamp(rawAbs, 0, 5) : k);
+
+          const rawLoss = (p.loss !== undefined && p.loss !== null && p.loss !== '') ? Number(p.loss) : NaN;
+          const loss = Number.isFinite(rawLoss) ? clamp(rawLoss, 0, 0.95) : clamp(absorption * 0.1, 0, 0.95);
+          const heightM = isNum(p.heightM) ? clamp(p.heightM, 0, 300) : parseObstacleHeightM(p, material);
+
+          const no = {
+            id: obsCounter++,
+            type: 'polygon',
+            points,
+            loss,
+            absorption,
+            heightM,
+            bounds,
+            material,
+            k: absorption
+          };
           obstacles.push(no);
           spatialIndex.add(no);
+          importedCount++;
         }
       }
     }
   }
-  
-  stateDirty=true;
-  if (Number.isFinite(bminX) && Number.isFinite(bminY) && Number.isFinite(bmaxX) && Number.isFinite(bmaxY)){
-    fitCameraToBounds({minX:bminX,minY:bminY,maxX:bmaxX,maxY:bmaxY});
-  } else {
+
+  invalidateRf(true);
+  recomputeNetwork();
+  log(`GeoJSON import complete: ${importedCount} geometries imported.`);
+  if (Number.isFinite(bminX) && Number.isFinite(bminY) && Number.isFinite(bmaxX) && Number.isFinite(bmaxY)) {
+    fitCameraToBounds({ minX: bminX, minY: bminY, maxX: bmaxX, maxY: bmaxY });
+  } else if (hives.length > 0 || relays.length > 0 || obstacles.length > 0) {
     fitCameraToBounds(getWorldBounds());
+  } else {
+    focusServer('fit', 600);
   }
-  focusServer('fit', 600);
 }
 
 // Measure UI
-measureToggleBtn.addEventListener('click', ()=>{
-  measureMode = !measureMode;
-  measurePanel.style.display = measureMode ? '' : 'none';
-  if (!measureMode){ measurePts.length=0; measureResult.textContent=''; }
+measureToggleBtn.addEventListener('click', () => {
+  setMeasureMode(!measureMode);
 });
-measureClearBtn.addEventListener('click', ()=>{ measurePts.length=0; measureResult.textContent=''; });
+measureClearBtn.addEventListener('click', () => {
+  measurePts.length = 0;
+  updateMeasureResult();
+});
 
-// v1.3.0 Control Event Listeners
+// Model Controls
 if (cumulativeChk) {
   cumulativeChk.addEventListener('change', () => {
     useCumulativeAttenuation = cumulativeChk.checked;
+    invalidateRf(true);
+    recomputeNetwork();
     debug(`Cumulative attenuation model: ${useCumulativeAttenuation ? 'ON' : 'OFF'}`);
   });
 }
 
 if (maxAttenuationInput) {
   maxAttenuationInput.addEventListener('input', () => {
-    MAX_OBSTACLE_DB = clamp(+maxAttenuationInput.value, 20, 80);
+    const v = Number(maxAttenuationInput.value);
+    if (!Number.isFinite(v)) return;
+    MAX_OBSTACLE_DB = clamp(v, 5, 80);
+    invalidateRf(true);
+    recomputeNetwork();
     debug(`Max attenuation cap set to ${MAX_OBSTACLE_DB} dB`);
   });
 }
 
-// v1.3.1 Debug angle control
 if (debugAngleChk) {
   debugAngleChk.addEventListener('change', () => {
     DEBUG_ANGLE = debugAngleChk.checked;
-    debug(`Debug angle calculations: ${DEBUG_ANGLE ? 'ON' : 'OFF'}`);
+    debug(`Debug RF & angles: ${DEBUG_ANGLE ? 'ON' : 'OFF'}`);
+  });
+}
+
+// --- Map, Terrain Relief, Overpass OSM, Profile & Relay Advisor Controls ---
+function setMapStatus(msg, isError = false) {
+  if (!mapStatus) return;
+  mapStatus.textContent = msg || '';
+  mapStatus.style.color = isError ? '#dc2626' : '';
+}
+
+function updateMapAttribution() {
+  if (!mapAttribution) return;
+  const layer = BASEMAP_LAYERS[geoRef.basemap];
+  if (geoRef.enabled && layer && layer.url && layer.attribution) {
+    mapAttribution.textContent = layer.attribution;
+    mapAttribution.style.display = 'block';
+  } else {
+    mapAttribution.textContent = '';
+    mapAttribution.style.display = 'none';
+  }
+}
+
+function syncGeoInputsFromRef() {
+  if (mapLatInput) mapLatInput.value = Number(geoRef.originLat.toFixed(5));
+  if (mapLonInput) mapLonInput.value = Number(geoRef.originLon.toFixed(5));
+  if (geoLat) geoLat.value = Number(geoRef.originLat.toFixed(5));
+  if (geoLon) geoLon.value = Number(geoRef.originLon.toFixed(5));
+  if (mapRadiusSelect) mapRadiusSelect.value = String(geoRef.radiusKm || 5);
+  if (basemapSelect) basemapSelect.value = BASEMAP_LAYERS[geoRef.basemap] ? geoRef.basemap : 'none';
+  if (basemapOpacity) basemapOpacity.value = clamp(geoRef.basemapOpacity ?? 0.72, 0.1, 1);
+  if (showHillshadeChk) showHillshadeChk.checked = geoRef.showHillshade !== false;
+  if (use3dObstaclesChk) use3dObstaclesChk.checked = use3dObstacles;
+  updateMapAttribution();
+}
+
+function applyNewTerrain(terrainObj, opts = {}) {
+  currentTerrain = terrainObj;
+  suggestedRelays = [];
+  if (clearSuggestBtn) clearSuggestBtn.style.display = 'none';
+  if (currentTerrain && renderHillshadeCanvas) {
+    renderHillshadeCanvas(currentTerrain, hillshadeCanvas, metersPerPixel);
+  }
+  if (opts.fit && currentTerrain) {
+    fitCameraToBounds(currentTerrain, 40);
+  }
+  invalidateRf(true);
+  recomputeNetwork();
+  updateSelectionAltitudes();
+  updateElevationProfile();
+  if (selected) setSelected(selected);
+}
+
+if (mapTerrainHeader && mapTerrainBody) {
+  mapTerrainHeader.addEventListener('click', () => {
+    const isOpen = mapTerrainBody.classList.contains('open');
+    mapTerrainBody.classList.toggle('open', !isOpen);
+    mapTerrainHeader.classList.toggle('open', !isOpen);
+  });
+}
+
+let latLonManuallyEdited = false;
+
+function applyParsedCoordsToInputs(coords, announce = false) {
+  if (!coords) return false;
+  geoRef.originLat = coords.lat;
+  geoRef.originLon = coords.lon;
+  if (mapLatInput) mapLatInput.value = coords.lat;
+  if (mapLonInput) mapLonInput.value = coords.lon;
+  if (geoLat) geoLat.value = coords.lat;
+  if (geoLon) geoLon.value = coords.lon;
+  stateDirty = true;
+  if (announce) {
+    setMapStatus(
+      currentLang === 'fr'
+        ? `GPS détecté : ${coords.lat.toFixed(5)}, ${coords.lon.toFixed(5)}`
+        : `GPS parsed: ${coords.lat.toFixed(5)}, ${coords.lon.toFixed(5)}`
+    );
+  }
+  return true;
+}
+
+function attachCoordPasteHandler(inputEl) {
+  if (!inputEl || typeof parseLatLonString !== 'function') return;
+  inputEl.addEventListener('paste', (e) => {
+    const txt = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+    const coords = parseLatLonString(txt);
+    if (coords) {
+      e.preventDefault();
+      latLonManuallyEdited = false;
+      applyParsedCoordsToInputs(coords, true);
+    }
+  });
+}
+
+if (mapLatInput) {
+  mapLatInput.addEventListener('input', () => {
+    const coords = typeof parseLatLonString === 'function' ? parseLatLonString(mapLatInput.value) : null;
+    if (coords) {
+      applyParsedCoordsToInputs(coords, true);
+      return;
+    }
+    const v = Number(mapLatInput.value);
+    if (Number.isFinite(v) && v >= -85 && v <= 85) {
+      latLonManuallyEdited = true;
+      geoRef.originLat = v;
+      if (geoLat) geoLat.value = v;
+      stateDirty = true;
+    }
+  });
+  attachCoordPasteHandler(mapLatInput);
+}
+if (mapLonInput) {
+  mapLonInput.addEventListener('input', () => {
+    const coords = typeof parseLatLonString === 'function' ? parseLatLonString(mapLonInput.value) : null;
+    if (coords) {
+      applyParsedCoordsToInputs(coords, true);
+      return;
+    }
+    const v = Number(mapLonInput.value);
+    if (Number.isFinite(v) && v >= -180 && v <= 180) {
+      latLonManuallyEdited = true;
+      geoRef.originLon = v;
+      if (geoLon) geoLon.value = v;
+      stateDirty = true;
+    }
+  });
+  attachCoordPasteHandler(mapLonInput);
+}
+if (mapSearchInput && typeof parseLatLonString === 'function') {
+  mapSearchInput.addEventListener('input', () => {
+    const coords = parseLatLonString(mapSearchInput.value);
+    if (coords) {
+      latLonManuallyEdited = false;
+      applyParsedCoordsToInputs(coords, true);
+    }
+  });
+}
+if (mapRadiusSelect) {
+  mapRadiusSelect.addEventListener('change', () => {
+    const r = Number(mapRadiusSelect.value);
+    if (Number.isFinite(r) && r > 0) {
+      geoRef.radiusKm = r;
+      stateDirty = true;
+    }
+  });
+}
+if (basemapSelect) {
+  basemapSelect.addEventListener('change', () => {
+    geoRef.basemap = BASEMAP_LAYERS[basemapSelect.value] ? basemapSelect.value : 'none';
+    if (geoRef.basemap !== 'none') geoRef.enabled = true;
+    updateMapAttribution();
+    stateDirty = true;
+  });
+}
+if (basemapOpacity) {
+  basemapOpacity.addEventListener('input', () => {
+    const v = Number(basemapOpacity.value);
+    if (Number.isFinite(v)) {
+      geoRef.basemapOpacity = clamp(v, 0.1, 1);
+      stateDirty = true;
+    }
+  });
+}
+if (showHillshadeChk) {
+  showHillshadeChk.addEventListener('change', () => {
+    geoRef.showHillshade = showHillshadeChk.checked;
+    stateDirty = true;
+  });
+}
+if (use3dObstaclesChk) {
+  use3dObstaclesChk.addEventListener('change', () => {
+    use3dObstacles = use3dObstaclesChk.checked;
+    invalidateRf(true);
+    recomputeNetwork();
+  });
+}
+
+function formatDemSourceName(src) {
+  if (src === 'mapterhorn') return 'Mapterhorn';
+  if (src === 'open-meteo') return 'Open-Meteo';
+  if (src === 'terrarium') return 'Terrarium';
+  return src || 'DEM';
+}
+
+async function loadRealTerrainForCurrentLocation() {
+  if (!loadTerrariumTerrain) {
+    setMapStatus('MapData module unavailable.', true);
+    return;
+  }
+  if (!latLonManuallyEdited && mapSearchInput && typeof parseLatLonString === 'function') {
+    const searchCoords = parseLatLonString(mapSearchInput.value);
+    if (searchCoords) {
+      applyParsedCoordsToInputs(searchCoords, false);
+    }
+  }
+  const lat = Number(mapLatInput?.value ?? geoRef.originLat);
+  const lon = Number(mapLonInput?.value ?? geoRef.originLon);
+  const radiusKm = Number(mapRadiusSelect?.value ?? geoRef.radiusKm) || 5;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 85 || Math.abs(lon) > 180) {
+    setMapStatus(currentLang === 'fr' ? 'Coordonnées GPS invalides.' : 'Invalid GPS coordinates.', true);
+    return;
+  }
+
+  const mppAuto = clamp(Math.round((radiusKm * 1000) / 500), 2, 50);
+  metersPerPixel = mppAuto;
+  mppInput.value = metersPerPixel;
+  if (geoMPP) geoMPP.value = metersPerPixel;
+
+  const wasGeoEnabled = geoRef.enabled;
+  geoRef.enabled = true;
+  if (!wasGeoEnabled && geoRef.basemap === 'none') {
+    geoRef.basemap = 'opentopomap';
+    if (basemapSelect) basemapSelect.value = 'opentopomap';
+  }
+  geoRef.originLat = lat;
+  geoRef.originLon = lon;
+  geoRef.radiusKm = radiusKm;
+  geoRef.showHillshade = true;
+  if (showHillshadeChk) showHillshadeChk.checked = true;
+  if (geoLat) geoLat.value = lat;
+  if (geoLon) geoLon.value = lon;
+  server.x = 0;
+  server.y = 0;
+  updateMapAttribution();
+
+  if (loadRealTerrainBtn) loadRealTerrainBtn.disabled = true;
+  setMapStatus(currentLang === 'fr' ? 'Téléchargement des tuiles d’altitude…' : 'Downloading DEM elevation tiles…');
+
+  try {
+    const terrain = await loadTerrariumTerrain(lat, lon, radiusKm, metersPerPixel, (done, total) => {
+      setMapStatus(`${currentLang === 'fr' ? 'Altitude' : 'Elevation'}: ${done}/${total}`);
+    });
+    applyNewTerrain(terrain, { fit: true });
+    const srcLabel = formatDemSourceName(terrain.source);
+    const msg = currentLang === 'fr'
+      ? `Relief chargé (${srcLabel} · ${terrain.minElev.toFixed(0)}–${terrain.maxElev.toFixed(0)} m, ±${radiusKm} km @ ${metersPerPixel} m/px)`
+      : `Relief loaded (${srcLabel} · ${terrain.minElev.toFixed(0)}–${terrain.maxElev.toFixed(0)} m, ±${radiusKm} km @ ${metersPerPixel} m/px)`;
+    setMapStatus(msg);
+    log(msg);
+  } catch (err) {
+    const msg = err && err.message ? err.message : 'Terrain load failed';
+    setMapStatus(msg, true);
+    debug('Terrain load error: ' + msg);
+  } finally {
+    if (loadRealTerrainBtn) loadRealTerrainBtn.disabled = false;
+  }
+}
+
+async function handlePlaceSearch() {
+  if (!searchPlace || !mapSearchInput) return;
+  const q = mapSearchInput.value.trim();
+  if (!q) return;
+  if (mapSearchBtn) mapSearchBtn.disabled = true;
+  setMapStatus(currentLang === 'fr' ? 'Recherche du lieu…' : 'Searching location…');
+  if (mapSearchResults) {
+    mapSearchResults.innerHTML = '';
+    mapSearchResults.style.display = 'none';
+  }
+  try {
+    const results = await searchPlace(q, 8000);
+    if (!results || results.length === 0) {
+      setMapStatus(currentLang === 'fr' ? 'Aucun lieu trouvé.' : 'No location found.', true);
+      return;
+    }
+    const selectLocation = (item) => {
+      geoRef.enabled = true;
+      geoRef.originLat = item.lat;
+      geoRef.originLon = item.lon;
+      geoRef.placeName = item.label;
+      if (geoRef.basemap === 'none') geoRef.basemap = 'opentopomap';
+      syncGeoInputsFromRef();
+      if (mapSearchResults) mapSearchResults.style.display = 'none';
+      loadRealTerrainForCurrentLocation();
+    };
+    if (results.length === 1) {
+      selectLocation(results[0]);
+    } else if (mapSearchResults) {
+      mapSearchResults.style.display = 'flex';
+      for (const item of results) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'search-result-btn';
+        btn.textContent = item.label;
+        btn.addEventListener('click', () => selectLocation(item));
+        mapSearchResults.appendChild(btn);
+      }
+      setMapStatus(currentLang === 'fr' ? 'Choisissez un résultat ci-dessus.' : 'Pick a search result above.');
+    }
+  } catch (err) {
+    setMapStatus(err.message || 'Search failed', true);
+    debug('Geocoding error: ' + (err.message || err));
+  } finally {
+    if (mapSearchBtn) mapSearchBtn.disabled = false;
+  }
+}
+
+if (mapSearchBtn) mapSearchBtn.addEventListener('click', handlePlaceSearch);
+if (mapSearchInput) {
+  mapSearchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handlePlaceSearch();
+    }
+  });
+}
+if (loadRealTerrainBtn) loadRealTerrainBtn.addEventListener('click', loadRealTerrainForCurrentLocation);
+
+if (loadOsmObstaclesBtn) {
+  loadOsmObstaclesBtn.addEventListener('click', async () => {
+    if (!fetchOverpassObstacles) return;
+    const lat = Number(mapLatInput?.value ?? geoRef.originLat);
+    const lon = Number(mapLonInput?.value ?? geoRef.originLon);
+    const radiusKm = Number(mapRadiusSelect?.value ?? geoRef.radiusKm) || 5;
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      setMapStatus('Invalid GPS coordinates.', true);
+      return;
+    }
+    loadOsmObstaclesBtn.disabled = true;
+    setMapStatus(currentLang === 'fr' ? 'Import des forêts/bâtiments OSM…' : 'Fetching OSM forests & buildings…');
+    try {
+      geoRef.enabled = true;
+      geoRef.originLat = lat;
+      geoRef.originLon = lon;
+      geoRef.radiusKm = radiusKm;
+      if (geoLat) geoLat.value = lat;
+      if (geoLon) geoLon.value = lon;
+      if (geoMPP) geoMPP.value = metersPerPixel;
+      updateMapAttribution();
+
+      const includeBuildings = osmIncludeBuildingsChk ? osmIncludeBuildingsChk.checked : true;
+      const res = await fetchOverpassObstacles(lat, lon, radiusKm, { includeBuildings });
+      if (res.featureCount === 0) {
+        setMapStatus(currentLang === 'fr' ? 'Aucun obstacle OSM trouvé dans cette zone.' : 'No OSM obstacles found in this area.');
+        return;
+      }
+      setMapStatus(currentLang === 'fr' ? `Import de ${res.featureCount} obstacles OSM…` : `Importing ${res.featureCount} OSM obstacles…`);
+      if (res.geojsonText.length > 50000) {
+        importGeoJSONAsync(res.geojsonText, {
+          originLat: lat,
+          originLon: lon,
+          metersPerPixel,
+          simplifyToleranceMeters: 2,
+          minAreaM2: 20,
+          batchSize: 800
+        });
+      } else {
+        importGeoJSONSync(res.geojsonText, lat, lon, metersPerPixel);
+      }
+      log(`Overpass OSM loaded ${res.featureCount} polygon features.`);
+    } catch (err) {
+      setMapStatus(err.message || 'OSM import failed', true);
+      debug('Overpass error: ' + (err.message || err));
+    } finally {
+      loadOsmObstaclesBtn.disabled = false;
+    }
+  });
+}
+
+if (importDemBtn && importDemFile) {
+  importDemBtn.addEventListener('click', () => importDemFile.click());
+  importDemFile.addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file || !parseEsriAsciiGrid) return;
+    try {
+      const txt = await file.text();
+      const lat = Number(mapLatInput?.value ?? geoRef.originLat) || 45.8326;
+      const lon = Number(mapLonInput?.value ?? geoRef.originLon) || 6.8652;
+      const terrain = parseEsriAsciiGrid(txt, lat, lon, metersPerPixel);
+      server.x = 0;
+      server.y = 0;
+      geoRef.showHillshade = true;
+      if (showHillshadeChk) showHillshadeChk.checked = true;
+      applyNewTerrain(terrain, { fit: true });
+      const msg = `${file.name}: ${terrain.minElev.toFixed(0)}–${terrain.maxElev.toFixed(0)} m (${terrain.width}×${terrain.height})`;
+      setMapStatus(msg);
+      log('ASCII DEM imported: ' + msg);
+    } catch (err) {
+      setMapStatus(err.message || 'ASC parse error', true);
+      debug('ASC import error: ' + (err.message || err));
+    } finally {
+      importDemFile.value = '';
+    }
+  });
+}
+
+function loadDemoTerrainPreset(preset) {
+  metersPerPixel = 15;
+  mppInput.value = 15;
+  if (geoMPP) geoMPP.value = 15;
+  server.x = 0;
+  server.y = 0;
+  geoRef.showHillshade = true;
+  if (showHillshadeChk) showHillshadeChk.checked = true;
+
+  const t = generateSyntheticTerrain({ minX: -400, minY: -400, maxX: 400, maxY: 400 }, preset, 42);
+  applyNewTerrain(t, { fit: true });
+
+  const label = preset === 'valley'
+    ? (currentLang === 'fr' ? 'Démo Vallée' : 'Demo Valley')
+    : (currentLang === 'fr' ? 'Démo Colline' : 'Demo Hill');
+  const msg = `${label}: ${t.minElev.toFixed(0)}–${t.maxElev.toFixed(0)} m (12×12 km @ 15 m/px)`;
+  setMapStatus(msg);
+  log(msg);
+}
+
+if (demoRidgeBtn) demoRidgeBtn.addEventListener('click', () => loadDemoTerrainPreset('ridge'));
+if (demoValleyBtn) demoValleyBtn.addEventListener('click', () => loadDemoTerrainPreset('valley'));
+
+if (clearTerrainBtn) {
+  clearTerrainBtn.addEventListener('click', () => {
+    currentTerrain = null;
+    suggestedRelays = [];
+    if (clearSuggestBtn) clearSuggestBtn.style.display = 'none';
+    hillshadeCanvas.width = 0;
+    hillshadeCanvas.height = 0;
+    invalidateRf(true);
+    recomputeNetwork();
+    updateSelectionAltitudes();
+    updateElevationProfile();
+    if (selected) setSelected(selected);
+    setMapStatus(currentLang === 'fr' ? 'Relief effacé (Terre lisse).' : 'Relief cleared (smooth Earth).');
+  });
+}
+
+if (suggestRelayBtn) {
+  suggestRelayBtn.addEventListener('click', () => {
+    const bounds = currentTerrain
+      ? { minX: currentTerrain.minX, minY: currentTerrain.minY, maxX: currentTerrain.maxX, maxY: currentTerrain.maxY }
+      : getWorldBounds(true);
+    const picks = suggestRelayPositions(
+      server,
+      relays,
+      hives,
+      (x0, y0, x1, y1) => spatialIndex.querySegment(x0, y0, x1, y1),
+      bounds,
+      getRfParams(),
+      3
+    );
+    suggestedRelays = picks;
+    if (clearSuggestBtn) clearSuggestBtn.style.display = picks.length > 0 ? '' : 'none';
+    stateDirty = true;
+
+    if (picks.length === 0) {
+      setMapStatus(currentLang === 'fr'
+        ? 'Aucun point relais valide trouvé depuis la passerelle.'
+        : 'No reachable relay spot found from gateway.', true);
+    } else {
+      const top = picks[0];
+      const msg = currentLang === 'fr'
+        ? `${picks.length} spot(s) ★ trouvés · Meilleur: alt ${top.groundM.toFixed(0)} m, +${top.newlyReliableCount} ruches fiables (cliquer ★ pour poser)`
+        : `${picks.length} ★ spot(s) found · Best: ${top.groundM.toFixed(0)} m ASL, +${top.newlyReliableCount} reliable hives (click ★ to place)`;
+      setMapStatus(msg);
+      log(msg);
+    }
+  });
+}
+
+if (clearSuggestBtn) {
+  clearSuggestBtn.addEventListener('click', () => {
+    suggestedRelays = [];
+    clearSuggestBtn.style.display = 'none';
+    stateDirty = true;
+  });
+}
+
+if (profileCloseBtn) {
+  profileCloseBtn.addEventListener('click', () => {
+    profileDismissed = true;
+    if (elevationProfilePanel) elevationProfilePanel.style.display = 'none';
+  });
+}
+
+if (selQuickProfileBtn) {
+  selQuickProfileBtn.addEventListener('click', () => {
+    profileDismissed = false;
+    updateElevationProfile(true);
   });
 }

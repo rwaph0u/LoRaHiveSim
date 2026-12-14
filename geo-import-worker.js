@@ -1,145 +1,224 @@
-// LoRaHiveSim - GeoJSON Import Web Worker
-// Handles large GeoJSON parsing asynchronously to keep UI responsive
+// LoRaHiveSim - GeoJSON Import Web Worker (v1.6.0)
+// Handles large GeoJSON parsing and world-space metric simplification asynchronously.
 
-// Douglas-Peucker line simplification
-function simplifyRing(pts, tol) {
-  if (pts.length < 3) return pts;
-  const sqTol = tol * tol;
-  const keep = Array(pts.length).fill(false);
-  keep[0] = keep[pts.length - 1] = true;
-
-  function d2(p, a, b) {
-    const dx = b[0] - a[0];
-    const dy = b[1] - a[1];
-    if (dx === 0 && dy === 0) return Math.pow(p[0] - a[0], 2) + Math.pow(p[1] - a[1], 2);
-    const t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy);
-    if (t < 0) return Math.pow(p[0] - a[0], 2) + Math.pow(p[1] - a[1], 2);
-    if (t > 1) return Math.pow(p[0] - b[0], 2) + Math.pow(p[1] - b[1], 2);
-    const proj = [a[0] + t * dx, a[1] + t * dy];
-    return Math.pow(p[0] - proj[0], 2) + Math.pow(p[1] - proj[1], 2);
-  }
-
-  function rdp(a, b) {
-    let idx = -1, max = 0;
-    for (let i = a + 1; i < b; i++) {
-      const dist = d2(pts[i], pts[a], pts[b]);
-      if (dist > max) { idx = i; max = dist; }
-    }
-    if (max > sqTol) { 
-      keep[idx] = true; 
-      rdp(a, idx); 
-      rdp(idx, b); 
-    }
-  }
-
-  rdp(0, pts.length - 1);
-  return pts.filter((_, i) => keep[i]);
+try {
+  importScripts('physics.js');
+} catch (_) {
+  // Fallback helpers below are used if physics.js cannot be loaded via importScripts.
 }
 
-// Calculate polygon area in degrees squared
-function polygonArea(ring) {
-  let area = 0;
-  for (let i = 0; i < ring.length - 1; i++) {
-    area += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
-  }
-  return Math.abs(area) / 2;
-}
+const P = (typeof self !== 'undefined' && self.LoRaPhysics) ? self.LoRaPhysics : null;
 
-// Material mapping function (from main specification)
-function mapGeoFeatureToMaterial(props) {
-  const materialMap = [
-    { key: "building", match: /industrial|warehouse|bunker/, material: "concrete", k: 1.15 },
-    { key: "building", match: /yes|house|residential|commercial/, material: "brick", k: 0.35 },
-    { key: "landuse", match: /forest|wood|scrub/, material: "forest", k: 0.15 },
-    { key: "landuse", match: /grass|meadow|pasture|farmland/, material: "field", k: 0.03 },
-    { key: "natural", match: /water|wetland|river|lake/, material: "water", k: 3.0 },
-    { key: "natural", match: /rock|mountain/, material: "rock", k: 1.8 },
-    { key: "landuse", match: /urban|residential/, material: "urban_mix", k: 0.25 },
-    { key: "landuse", match: /military/, material: "metal", k: 2.5 },
-    { key: "landuse", match: /cemetery|park/, material: "wood", k: 0.05 },
-    { key: "natural", match: /sand|beach/, material: "sand", k: 0.08 },
+const getMaterialAlphaFn = P ? P.getMaterialAlpha : function (material) {
+  const table = {
+    field: 0.0005, water: 0.001, sand: 0.002, wood: 0.015,
+    forest: 0.025, urban_mix: 0.045, default: 0.10, brick: 0.18,
+    concrete: 0.35, rock: 0.60, metal: 0.90
+  };
+  return table[material] ?? table.default;
+};
+
+const parseObstacleHeightMFn = P ? P.parseObstacleHeightM : function (props, material = 'default') {
+  const defaults = {
+    concrete: 12, brick: 8, urban_mix: 10, metal: 8,
+    forest: 16, wood: 12, rock: 10, default: 8,
+    field: 0.5, water: 0, sand: 0
+  };
+  if (props && typeof props === 'object') {
+    const hRaw = props.height ?? props['building:height'];
+    if (hRaw !== undefined && hRaw !== null && hRaw !== '') {
+      const h = Number(String(hRaw).trim().replace(/\s*m$/i, '').replace(',', '.'));
+      if (Number.isFinite(h) && h >= 0) return Math.max(0, Math.min(300, h));
+    }
+    const lvlRaw = props['building:levels'];
+    if (lvlRaw !== undefined && lvlRaw !== null && lvlRaw !== '') {
+      const lvls = Number(String(lvlRaw).trim().replace(',', '.'));
+      if (Number.isFinite(lvls) && lvls > 0) return Math.max(0, Math.min(300, lvls * 3.2));
+    }
+  }
+  return Object.prototype.hasOwnProperty.call(defaults, material) ? defaults[material] : defaults.default;
+};
+
+const mapGeoFeatureToMaterialFn = P ? P.mapGeoFeatureToMaterial : function (props) {
+  if (!props || typeof props !== 'object') return { material: 'default', k: 0.25 };
+  const rules = [
+    { key: 'building', match: /industrial|warehouse|bunker/i, material: 'concrete' },
+    { key: 'building', match: /yes|house|residential|commercial|apartments/i, material: 'brick' },
+    { key: 'natural',  match: /^wood$/i, material: 'wood' },
+    { key: 'landuse',  match: /forest|scrub|wood/i, material: 'forest' },
+    { key: 'landuse',  match: /grass|meadow|pasture|farmland/i, material: 'field' },
+    { key: 'natural',  match: /water|wetland|river|lake/i, material: 'water' },
+    { key: 'natural',  match: /rock|mountain|cliff/i, material: 'rock' },
+    { key: 'landuse',  match: /urban|residential|commercial|retail/i, material: 'urban_mix' },
+    { key: 'landuse',  match: /military/i, material: 'metal' },
+    { key: 'landuse',  match: /cemetery|park/i, material: 'wood' },
+    { key: 'natural',  match: /sand|beach/i, material: 'sand' },
+    { key: 'building', match: /.+/, material: 'brick' }
   ];
-  
-  for (const m of materialMap) {
-    if (props[m.key] && m.match.test(props[m.key])) {
-      return { material: m.material, k: m.k };
+  for (const r of rules) {
+    const val = props[r.key];
+    if (val != null && r.match.test(String(val))) {
+      return { material: r.material, k: getMaterialAlphaFn(r.material) };
     }
   }
-  return { material: "default", k: 0.1 };
+  return { material: 'default', k: 0.25 };
+};
+
+const llToXYFn = P ? P.llToXY : function (lat, lon, originLat, originLon, mpp) {
+  const R = 6378137;
+  const x = (lon - originLon) * (Math.PI / 180) * R * Math.cos(originLat * (Math.PI / 180));
+  const y = (lat - originLat) * (Math.PI / 180) * R;
+  return { x: x / mpp, y: -y / mpp };
+};
+
+const cleanPolygonRingFn = P ? P.cleanPolygonRing : function (points, eps = 1e-9) {
+  if (!Array.isArray(points) || points.length === 0) return [];
+  const eps2 = eps * eps;
+  const cleaned = [];
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+    if (cleaned.length > 0) {
+      const prev = cleaned[cleaned.length - 1];
+      const dx = pt.x - prev.x;
+      const dy = pt.y - prev.y;
+      if (dx * dx + dy * dy <= eps2) continue;
+    }
+    cleaned.push({ x: pt.x, y: pt.y });
+  }
+  if (cleaned.length > 1) {
+    const first = cleaned[0];
+    const last = cleaned[cleaned.length - 1];
+    const dx = last.x - first.x;
+    const dy = last.y - first.y;
+    if (dx * dx + dy * dy <= eps2) cleaned.pop();
+  }
+  return cleaned;
+};
+
+const polygonAreaXYFn = P ? P.polygonAreaXY : function (points) {
+  if (!points || points.length < 3) return 0;
+  let area = 0;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    area += points[j].x * points[i].y - points[i].x * points[j].y;
+  }
+  return Math.abs(area) * 0.5;
+};
+
+const simplifyPolygonRingFn = P ? P.simplifyPolygonRing : function (points) {
+  return cleanPolygonRingFn(points);
+};
+
+function parseNumeric(val) {
+  if (val === undefined || val === null || val === '') return NaN;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : NaN;
 }
 
-// Main message handler
-self.onmessage = function(e) {
-  const { type, payload } = e.data;
-  
+self.onmessage = function (e) {
+  const { type, payload } = e.data || {};
+
   if (type === 'parse') {
     try {
-      const { text, options } = payload;
-      const { 
-        batchSize = 1000, 
-        simplifyTolerance = 0.00001, // ~1 meter at equator
-        minAreaDeg2 = 5e-8,
+      const { text, options = {} } = payload || {};
+      const {
+        batchSize = 1000,
+        simplifyToleranceMeters = 1,
+        minAreaM2 = 4,
         originLat,
         originLon,
         metersPerPixel
       } = options;
 
-      const obj = JSON.parse(text);
-      if (!obj || obj.type !== 'FeatureCollection') {
-        throw new Error('Must be a FeatureCollection');
+      if (!Number.isFinite(originLat) || !Number.isFinite(originLon) ||
+          !Number.isFinite(metersPerPixel) || metersPerPixel <= 0) {
+        throw new Error('Invalid origin coordinates or metersPerPixel');
       }
 
+      const obj = JSON.parse(text);
+      if (!obj || obj.type !== 'FeatureCollection' || !Array.isArray(obj.features)) {
+        throw new Error('Must be a valid GeoJSON FeatureCollection');
+      }
+
+      const features = obj.features;
+      let hasPolygons = false;
+      for (let i = 0; i < features.length; i++) {
+        const gt = features[i] && features[i].geometry && features[i].geometry.type;
+        if (gt === 'Polygon' || gt === 'MultiPolygon') {
+          hasPolygons = true;
+          break;
+        }
+      }
+
+      self.postMessage({
+        type: 'start',
+        payload: { total: features.length, hasPolygons }
+      });
+
+      const tolPx = Math.max(0, Number(simplifyToleranceMeters) || 0) / metersPerPixel;
+      const areaPx2Scale = metersPerPixel * metersPerPixel;
       let processedCount = 0;
       let batch = [];
 
-      // Helper function to convert lat/lon to x/y
-      function llToXY(lat, lon, lat0, lon0, mpp) {
-        const R = 6378137; // Earth radius in meters
-        const x = (lon - lon0) * (Math.PI/180) * R * Math.cos(lat0 * Math.PI/180);
-        const y = (lat - lat0) * (Math.PI/180) * R;
-        return { x: x / mpp, y: -y / mpp };
-      }
+      for (const f of features) {
+        const g = (f && f.geometry) || {};
+        const p = (f && f.properties) || {};
 
-      // Process features
-      for (const f of obj.features || []) {
-        const g = f.geometry || {};
-        const p = f.properties || {};
-
-        if (g.type === 'Point') {
-          const [lon, lat] = g.coordinates;
-          const xy = llToXY(lat, lon, originLat, originLon, metersPerPixel);
-          
-          batch.push({
-            type: 'point',
-            x: xy.x,
-            y: xy.y,
-            properties: p
-          });
-
-        } else if (g.type === 'Polygon' || g.type === 'MultiPolygon') {
-          const polygons = g.type === 'Polygon' ? [g.coordinates] : g.coordinates;
-          
-          for (const polygonCoords of polygons) {
-            const ring = polygonCoords[0]; // Exterior ring only
-            
-            // Filter tiny polygons
-            const area = polygonArea(ring);
-            if (area < minAreaDeg2) continue;
-            
-            // Simplify geometry
-            const simplified = simplifyRing(ring, simplifyTolerance);
-            if (simplified.length < 3) continue;
-            
-            // Convert to canvas coordinates
-            const points = simplified.map(([lon, lat]) => {
-              const xy = llToXY(lat, lon, originLat, originLon, metersPerPixel);
-              return { x: xy.x, y: xy.y };
+        if (g.type === 'Point' && Array.isArray(g.coordinates) && g.coordinates.length >= 2) {
+          const lon = Number(g.coordinates[0]);
+          const lat = Number(g.coordinates[1]);
+          if (Number.isFinite(lat) && Number.isFinite(lon)) {
+            const xy = llToXYFn(lat, lon, originLat, originLon, metersPerPixel);
+            batch.push({
+              type: 'point',
+              x: xy.x,
+              y: xy.y,
+              properties: p
             });
+          }
+        } else if ((g.type === 'Polygon' || g.type === 'MultiPolygon') && Array.isArray(g.coordinates)) {
+          const polygons = g.type === 'Polygon' ? [g.coordinates] : g.coordinates;
 
-            // Auto-detect material
-            const { material, k } = p.material ? 
-              { material: p.material, k: p.k || 0.35 } : 
-              mapGeoFeatureToMaterial(p);
+          for (const polygonCoords of polygons) {
+            if (!Array.isArray(polygonCoords) || !Array.isArray(polygonCoords[0])) continue;
+            const ring = polygonCoords[0]; // Exterior ring
+
+            const rawPoints = [];
+            for (let i = 0; i < ring.length; i++) {
+              const coord = ring[i];
+              if (!Array.isArray(coord) || coord.length < 2) continue;
+              const lon = Number(coord[0]);
+              const lat = Number(coord[1]);
+              if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+              rawPoints.push(llToXYFn(lat, lon, originLat, originLon, metersPerPixel));
+            }
+
+            const cleaned = cleanPolygonRingFn(rawPoints);
+            if (cleaned.length < 3) continue;
+
+            const areaM2 = polygonAreaXYFn(cleaned) * areaPx2Scale;
+            if (areaM2 < minAreaM2) continue;
+
+            const points = tolPx > 0 ? simplifyPolygonRingFn(cleaned, tolPx) : cleaned;
+            if (points.length < 3) continue;
+
+            const parsedK = parseNumeric(p.k);
+            const parsedAbs = parseNumeric(p.absorption);
+            let material, k;
+            if (typeof p.material === 'string' && p.material.trim()) {
+              material = p.material.trim();
+              if (Number.isFinite(parsedK)) k = Math.max(0, parsedK);
+              else if (Number.isFinite(parsedAbs)) k = Math.max(0, parsedAbs);
+              else k = getMaterialAlphaFn(material);
+            } else {
+              const mapped = mapGeoFeatureToMaterialFn(p);
+              material = mapped.material;
+              if (Number.isFinite(parsedK)) k = Math.max(0, parsedK);
+              else if (Number.isFinite(parsedAbs)) k = Math.max(0, parsedAbs);
+              else k = mapped.k;
+            }
+
+            const heightM = parseObstacleHeightMFn(p, material);
 
             batch.push({
               type: 'polygon',
@@ -147,49 +226,36 @@ self.onmessage = function(e) {
               properties: p,
               material,
               k,
-              originalVertices: ring.length,
-              simplifiedVertices: simplified.length
+              heightM,
+              originalVertices: cleaned.length,
+              simplifiedVertices: points.length
             });
           }
         }
 
         processedCount++;
 
-        // Send batch when full
         if (batch.length >= batchSize) {
-          self.postMessage({
-            type: 'batch',
-            payload: batch
-          });
+          self.postMessage({ type: 'batch', payload: batch });
           batch = [];
         }
 
-        // Progress update every 5000 features
         if (processedCount % 5000 === 0) {
           self.postMessage({
             type: 'progress',
-            payload: { processed: processedCount, total: obj.features.length }
+            payload: { processed: processedCount, total: features.length }
           });
         }
       }
 
-      // Send remaining batch
       if (batch.length > 0) {
-        self.postMessage({
-          type: 'batch',
-          payload: batch
-        });
+        self.postMessage({ type: 'batch', payload: batch });
       }
 
-      // Send completion message
       self.postMessage({
         type: 'done',
-        payload: { 
-          count: processedCount,
-          features: obj.features.length
-        }
+        payload: { count: processedCount, features: features.length }
       });
-
     } catch (error) {
       self.postMessage({
         type: 'error',
