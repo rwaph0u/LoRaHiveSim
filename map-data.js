@@ -1,4 +1,4 @@
-// LoRaHiveSim — Open-Source Maps, Terrarium/ASCII DEM, Hillshade & Overpass OSM Loader (v1.7.3)
+// LoRaHiveSim — Open-Source Maps, Terrarium/ASCII DEM, Hillshade & Overpass OSM Loader (v1.7.4)
 // UMD module usable in browser main thread and Node.js.
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {

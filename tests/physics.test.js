@@ -753,3 +753,12 @@ test('Static integrity: HTML IDs, data-i18n keys, and UTF-8 cleanliness', () => 
     assert.ok(typeof STRINGS.fr[key] === 'string' && STRINGS.fr[key].length > 0, `Missing STRINGS.fr.${key}`);
   }
 });
+
+test('evaluateLink: unmapped clutter loss reduces margin by dB/km * distance', () => {
+  const tx = { x: 0, y: 0, role: 'server' };
+  const rx = { x: 1000, y: 0, role: 'hive' };
+  const base = { metersPerPixel: 5, fMHz: 868, sf: 7, bw: 125, model: 'two_ray' };
+  const a = P.evaluateLink(tx, rx, [], base);
+  const b = P.evaluateLink(tx, rx, [], { ...base, clutterDbPerKm: 4 });
+  assert.ok(Math.abs((a.marginDb - b.marginDb) - 20) < 1e-6);
+});

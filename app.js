@@ -1,4 +1,4 @@
-const APP_VERSION = window.APP_VERSION || "1.7.3";
+const APP_VERSION = window.APP_VERSION || "1.7.4";
 
 const P = window.LoRaPhysics;
 const {
@@ -228,6 +228,7 @@ const loadGeoBtn = document.getElementById("loadGeoBtn");
 // Model toggles
 const cumulativeChk = document.getElementById("cumulativeChk");
 const maxAttenuationInput = document.getElementById("maxAttenuationInput");
+const clutterInput = document.getElementById("clutterInput");
 const debugAngleChk = document.getElementById("debugAngleChk");
 
 // Palette drag + click/tap to place
@@ -333,6 +334,7 @@ for (let s = 0; s < SECTORS; s++) {
 }
 
 let MAX_OBSTACLE_DB = 35;
+let CLUTTER_DB_PER_KM = 3;
 let ALPHA_MIN = 0.08;
 let useCumulativeAttenuation = true;
 let DEBUG_ANGLE = false;
@@ -416,6 +418,7 @@ function getRfParams() {
     model: propagationModel,
     cumulative: useCumulativeAttenuation,
     maxObstacleDb: MAX_OBSTACLE_DB,
+    clutterDbPerKm: CLUTTER_DB_PER_KM,
     fadeMarginDb,
     txDbmDefault,
     maxRetrans,
@@ -1082,6 +1085,7 @@ function syncAllUiFromModel() {
   if (dutyCycleChk) dutyCycleChk.checked = enforceDutyCycle;
   if (cumulativeChk) cumulativeChk.checked = useCumulativeAttenuation;
   if (maxAttenuationInput) maxAttenuationInput.value = MAX_OBSTACLE_DB;
+  if (clutterInput) clutterInput.value = CLUTTER_DB_PER_KM;
   if (debugAngleChk) debugAngleChk.checked = DEBUG_ANGLE;
   if (typeof syncGeoInputsFromRef === 'function') syncGeoInputsFromRef();
 }
@@ -3397,7 +3401,8 @@ function serializeState(opts = { includeTerrain: true }) {
       enforceDutyCycle,
       useCumulativeAttenuation,
       use3dObstacles,
-      MAX_OBSTACLE_DB
+      MAX_OBSTACLE_DB,
+      CLUTTER_DB_PER_KM
     },
     geoRef: { ...geoRef },
     camera: { ...camera },
@@ -3549,6 +3554,7 @@ function loadState(obj, opts) {
   if (typeof s.useCumulativeAttenuation === 'boolean') useCumulativeAttenuation = s.useCumulativeAttenuation;
   if (typeof s.use3dObstacles === 'boolean') use3dObstacles = s.use3dObstacles;
   if (isNum(s.MAX_OBSTACLE_DB)) MAX_OBSTACLE_DB = clamp(s.MAX_OBSTACLE_DB, 5, 80);
+  if (isNum(s.CLUTTER_DB_PER_KM)) CLUTTER_DB_PER_KM = clamp(s.CLUTTER_DB_PER_KM, 0, 20);
 
   if (obj.geoRef && typeof obj.geoRef === 'object') {
     geoRef.enabled = !!obj.geoRef.enabled;
@@ -4142,6 +4148,16 @@ if (maxAttenuationInput) {
     invalidateRf(true);
     recomputeNetwork();
     debug(`Max attenuation cap set to ${MAX_OBSTACLE_DB} dB`);
+  });
+}
+
+if (clutterInput) {
+  clutterInput.addEventListener('input', () => {
+    const v = Number(clutterInput.value);
+    if (!Number.isFinite(v)) return;
+    CLUTTER_DB_PER_KM = clamp(v, 0, 20);
+    invalidateRf(true);
+    recomputeNetwork();
   });
 }
 

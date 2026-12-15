@@ -893,9 +893,12 @@
     const maxDb = Number.isFinite(Number(params.maxObstacleDb)) ? Number(params.maxObstacleDb) : 35;
     const fadeMarginDb = Number.isFinite(Number(params.fadeMarginDb)) ? Number(params.fadeMarginDb) : 10;
     const shadowDb = Number.isFinite(Number(params.shadowDb)) ? Number(params.shadowDb) : 0;
+    const clutterRate = Math.max(0, Number(params.clutterDbPerKm) || 0);
 
     const dPx = Math.hypot(rx.x - tx.x, rx.y - tx.y);
     const dMeters = Math.max(1, dPx * mpp);
+    // Unmapped clutter (hedges, isolated trees, walls absent from OSM): distributed loss per km.
+    const clutterDb = clutterRate * dMeters / 1000;
 
     const ht_m = Number.isFinite(Number(tx.heightM)) ? Number(tx.heightM) : defaultHeightForRole(tx.role);
     const hr_m = Number.isFinite(Number(rx.heightM)) ? Number(rx.heightM) : defaultHeightForRole(rx.role);
@@ -947,7 +950,7 @@
     }
 
     const sensDbm = loraSensitivityDbm(sf, bw);
-    const rxDbm = txDbm + txGainDbi + rxGainDbi - pathDb - terrainLossDb - att.lossDb + shadowDb;
+    const rxDbm = txDbm + txGainDbi + rxGainDbi - pathDb - terrainLossDb - att.lossDb - clutterDb + shadowDb;
     const marginDb = rxDbm - sensDbm;
 
     const bwHz = Math.max(1, Number(bw) || 125) * 1000;
@@ -964,6 +967,7 @@
       pathDb,
       terrainLossDb,
       obstacleLossDb: att.lossDb,
+      clutterLossDb: clutterDb,
       obstaclePathMeters: att.totalPathMeters,
       rxDbm,
       sensDbm,
