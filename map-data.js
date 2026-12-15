@@ -1,4 +1,4 @@
-// LoRaHiveSim — Open-Source Maps, Terrarium/ASCII DEM, Hillshade & Overpass OSM Loader (v1.7.0)
+// LoRaHiveSim — Open-Source Maps, Terrarium/ASCII DEM, Hillshade & Overpass OSM Loader (v1.7.1)
 // UMD module usable in browser main thread and Node.js.
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -1622,8 +1622,7 @@
     const directEndpoints = [
       'https://overpass-api.de/api/interpreter',
       selectDreselOverpassUrl(originLat, originLon),
-      'https://maps.vk.com/osm/tools/overpass/api/interpreter',
-      'https://overpass.private.coffee/api/interpreter'
+      'https://maps.vk.com/osm/tools/overpass/api/interpreter'
     ].filter(Boolean);
     const rawEndpoints = useProxy ? [proxyOverpassUrl, ...directEndpoints] : directEndpoints;
     const endpoints = [];
@@ -1632,6 +1631,8 @@
     }
 
     let lastErr = null;
+    const allErrs = [];
+    const hostOf = (u) => { try { return new URL(u, 'http://x').host === 'x' ? 'proxy' : new URL(u).host; } catch (_) { return String(u); } };
     for (const endpoint of endpoints) {
       const timeoutMs = endpoint === proxyOverpassUrl ? 45000 : 25000;
       try {
@@ -1648,6 +1649,7 @@
             if (errJson && errJson.error) detail = errJson.error;
           } catch (_) {}
           lastErr = new Error(detail);
+          allErrs.push(`${hostOf(endpoint)}: ${detail}`);
           continue;
         }
         const ct = res.headers && typeof res.headers.get === 'function' ? (res.headers.get('content-type') || '') : '';
@@ -1660,10 +1662,11 @@
         };
       } catch (err) {
         lastErr = err;
+        allErrs.push(`${hostOf(endpoint)}: ${err && err.message ? err.message : err}`);
       }
     }
 
-    throw new Error(lastErr ? `Overpass fetch failed: ${lastErr.message}` : 'Overpass fetch failed');
+    throw new Error(lastErr ? `Overpass fetch failed [${allErrs.join(' | ')}]` : 'Overpass fetch failed');
   }
 
   return {

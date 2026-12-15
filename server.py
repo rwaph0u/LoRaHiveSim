@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LoRaHiveSim v1.7.0 — Local static server + same-origin & JSONP map/DEM proxy.
+LoRaHiveSim v1.7.1 — Local static server + same-origin & JSONP map/DEM proxy.
 
 Serves LoRaHiveSim static files and exposes both /api/* routes AND root-level
 asset fallbacks (health.js, elev-grid.js, geocode.js, tile-proxy.png) so
@@ -32,7 +32,7 @@ except ImportError:
     PilImage = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 USER_AGENT = "LoRaHiveSim/1.6 (https://github.com/rwaph0u/LoRaHiveSim)"
 TILE_TIMEOUT_SEC = 10.0
 API_TIMEOUT_SEC = 10.0
@@ -74,7 +74,6 @@ OVERPASS_MIRRORS = (
     "https://overpass-api.de/api/interpreter",
     "https://ovp.dresel.systems/api/interpreter",
     "https://maps.vk.com/osm/tools/overpass/api/interpreter",
-    "https://overpass.private.coffee/api/interpreter",
     "https://lz4.overpass-api.de/api/interpreter",
 )
 _OVERPASS_LOCK = threading.Lock()
@@ -785,8 +784,7 @@ class LoRaHiveSimHandler(SimpleHTTPRequestHandler):
             "https://overpass-api.de/api/interpreter",
             dresel_mirror,
             "https://maps.vk.com/osm/tools/overpass/api/interpreter",
-            "https://overpass.private.coffee/api/interpreter",
-            "https://lz4.overpass-api.de/api/interpreter",
+                    "https://lz4.overpass-api.de/api/interpreter",
         ):
             if m and m not in candidates:
                 candidates.append(m)
