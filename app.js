@@ -1,4 +1,4 @@
-const APP_VERSION = window.APP_VERSION || "1.7.1";
+const APP_VERSION = window.APP_VERSION || "1.7.2";
 
 const P = window.LoRaPhysics;
 const {
@@ -737,33 +737,18 @@ function updateElevationProfile(forceOpen = false) {
 }
 
 // --- Coverage Heatmap ---
-function updateCoverageCanvas(isCoarse = false) {
-  if (!showCoverage) return;
-  if (networkDirty) recomputeNetwork();
+// Coverage is computed ONCE over fixed world bounds (loaded relief, or the radio range around the
+// transmitters) into an offscreen grid, progressively in small time slices. The camera never enters
+// the computation: panning / zooming only re-draws the cached image, so it cannot change.
+let covJob = null;
+const covWork = document.createElement('canvas');
+const covWorkCtx = covWork.getContext('2d');
+let covJobRaf = 0;
 
-  const targetCols = isCoarse ? (currentTerrain ? 40 : 52) : (currentTerrain ? 76 : 96);
-  const vp = getViewport();
-  // Sample on a world-anchored lattice (cell size snapped to a power of two) so that a given
-  // ground point always gets the same value, whatever the pan offset: moving the map no longer
-  // changes the coverage, it only reveals more of it.
-  const cell = Math.pow(2, Math.round(Math.log2(Math.max(1e-6, (vp.maxX - vp.minX) / targetCols))));
-  const gMinX = Math.floor(vp.minX / cell) * cell;
-  const gMinY = Math.floor(vp.minY / cell) * cell;
-  const cols = Math.max(1, Math.min(400, Math.ceil((vp.maxX - gMinX) / cell)));
-  const rows = Math.max(1, Math.min(400, Math.ceil((vp.maxY - gMinY) / cell)));
-  if (covCanvas.width !== cols || covCanvas.height !== rows) {
-    covCanvas.width = cols;
-    covCanvas.height = rows;
-  }
-  covBounds = { minX: gMinX, minY: gMinY, maxX: gMinX + cols * cell, maxY: gMinY + rows * cell };
-  // Outside the loaded relief we have no ground data: don't claim any coverage there.
-  const lim = currentTerrain
-    ? { minX: currentTerrain.minX, minY: currentTerrain.minY, maxX: currentTerrain.maxX, maxY: currentTerrain.maxY }
-    : null;
+function startCoverageJob() {
+  if (networkDirty) recomputeNetwork();
   const baseRf = getRfParams();
-  const rf = currentTerrain
-    ? { ...baseRf, terrainSamples: isCoarse ? 16 : 26 }
-    : baseRf;
+  const rf = currentTerrain ? { ...baseRf, terrainSamples: 26 } : baseRf;
   const maxHopsAllowed = Math.max(1, maxRetrans + 1);
 
   const txNodes = [server];
@@ -789,67 +774,89 @@ function updateCoverageCanvas(isCoarse = false) {
       ? Math.max(0, sampleTerrainElevation(currentTerrain, tx.x, tx.y) - currentTerrain.minElev)
       : 0;
     const maxRangeM = calcLinkRangeMeters({
-      sf: lora.sf,
-      bw: lora.bw,
-      txDbm: minTxDbm,
-      txGainDbi: txGain,
-      rxGainDbi: probe.antennaGainDbi,
-      fMHz,
-      model: propagationModel,
-      ht_m: baseHt + elevBonus,
-      hr_m: probe.heightM,
-      fadeMarginDb: 0
+      sf: lora.sf, bw: lora.bw, txDbm: minTxDbm, txGainDbi: txGain, rxGainDbi: probe.antennaGainDbi,
+      fMHz, model: propagationModel, ht_m: baseHt + elevBonus, hr_m: probe.heightM, fadeMarginDb: 0
     });
     return { tx, maxRangePx: maxRangeM / Math.max(0.0001, metersPerPixel) };
   });
 
-  const img = covCtx.createImageData(cols, rows);
-  const data = img.data;
+  // Fixed bounds: relief extent if loaded, else union of the transmitters' range boxes.
+  let b;
+  if (currentTerrain) {
+    b = { minX: currentTerrain.minX, minY: currentTerrain.minY, maxX: currentTerrain.maxX, maxY: currentTerrain.maxY };
+  } else {
+    b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    for (const m of txMeta) {
+      b.minX = Math.min(b.minX, m.tx.x - m.maxRangePx); b.maxX = Math.max(b.maxX, m.tx.x + m.maxRangePx);
+      b.minY = Math.min(b.minY, m.tx.y - m.maxRangePx); b.maxY = Math.max(b.maxY, m.tx.y + m.maxRangePx);
+    }
+  }
+  const spanX = Math.max(1, b.maxX - b.minX);
+  const spanY = Math.max(1, b.maxY - b.minY);
+  const N = 220;
+  const cols = spanX >= spanY ? N : Math.max(8, Math.round(N * spanX / spanY));
+  const rows = spanY > spanX ? N : Math.max(8, Math.round(N * spanY / spanX));
 
-  for (let row = 0; row < rows; row++) {
-    const wy = gMinY + (row + 0.5) * cell;
-    for (let col = 0; col < cols; col++) {
-      const wx = gMinX + (col + 0.5) * cell;
-      if (lim && (wx < lim.minX || wx > lim.maxX || wy < lim.minY || wy > lim.maxY)) continue;
-      probe.x = wx;
-      probe.y = wy;
+  covWork.width = cols;
+  covWork.height = rows;
+  covJob = {
+    b, spanX, spanY, cols, rows, row: 0, rf, txMeta, probe,
+    img: covWorkCtx.createImageData(cols, rows)
+  };
+  coverageDirty = false;
+  if (!covJobRaf) covJobRaf = requestAnimationFrame(stepCoverageJob);
+}
 
+function stepCoverageJob() {
+  covJobRaf = 0;
+  const j = covJob;
+  if (!j || !showCoverage) return;
+  const t0 = performance.now();
+  const data = j.img.data;
+  while (j.row < j.rows && performance.now() - t0 < 10) {
+    const row = j.row++;
+    const wy = j.b.minY + ((row + 0.5) / j.rows) * j.spanY;
+    for (let col = 0; col < j.cols; col++) {
+      const wx = j.b.minX + ((col + 0.5) / j.cols) * j.spanX;
+      j.probe.x = wx;
+      j.probe.y = wy;
       let bestMargin = -Infinity;
-      for (let t = 0; t < txMeta.length; t++) {
-        const { tx, maxRangePx } = txMeta[t];
+      for (let t = 0; t < j.txMeta.length; t++) {
+        const { tx, maxRangePx } = j.txMeta[t];
         if (Math.hypot(wx - tx.x, wy - tx.y) > maxRangePx) continue;
         const obs = spatialIndex.querySegment(tx.x, tx.y, wx, wy);
         const link = evaluateLink(
-          { ...tx, txPowerDbm: Math.min(tx.txPowerDbm ?? txDbmDefault, probe.txPowerDbm) },
-          probe,
-          obs,
-          rf
+          { ...tx, txPowerDbm: Math.min(tx.txPowerDbm ?? txDbmDefault, j.probe.txPowerDbm) },
+          j.probe, obs, j.rf
         );
         if (link.marginDb > bestMargin) bestMargin = link.marginDb;
       }
-
-      const idx = (row * cols + col) * 4;
+      const idx = (row * j.cols + col) * 4;
       if (bestMargin >= fadeMarginDb + 10) {
         data[idx] = 22; data[idx + 1] = 163; data[idx + 2] = 74; data[idx + 3] = 92;
       } else if (bestMargin >= fadeMarginDb) {
         data[idx] = 34; data[idx + 1] = 197; data[idx + 2] = 94; data[idx + 3] = 62;
       } else if (bestMargin >= 0) {
         data[idx] = 245; data[idx + 1] = 158; data[idx + 2] = 11; data[idx + 3] = 68;
-      } else {
-        data[idx + 3] = 0;
       }
     }
   }
-
-  covCtx.putImageData(img, 0, 0);
-  coverageDirty = false;
-
-  if (isCoarse) {
-    if (coverageRefineTimer) clearTimeout(coverageRefineTimer);
-    coverageRefineTimer = setTimeout(() => {
-      if (showCoverage) updateCoverageCanvas(false);
-    }, 160);
+  if (j.row < j.rows) {
+    covJobRaf = requestAnimationFrame(stepCoverageJob);
+    return;
   }
+  covWorkCtx.putImageData(j.img, 0, 0);
+  covCanvas.width = j.cols;
+  covCanvas.height = j.rows;
+  covCtx.clearRect(0, 0, j.cols, j.rows);
+  covCtx.drawImage(covWork, 0, 0);
+  covBounds = { minX: j.b.minX, minY: j.b.minY, maxX: j.b.maxX, maxY: j.b.maxY };
+  covJob = null;
+}
+
+function updateCoverageCanvas() {
+  if (!showCoverage) return;
+  startCoverageJob();
 }
 
 function setCoverageEnabled(enabled) {
@@ -937,7 +944,6 @@ function resizeCanvas(initial = false) {
     camera.x = prevCenterX - viewWidth / (2 * camera.scale);
     camera.y = prevCenterY - viewHeight / (2 * camera.scale);
   }
-  coverageDirty = true;
   stateDirty = true;
 }
 
@@ -1016,7 +1022,6 @@ function zoomAt(sx, sy, factor) {
   camera.y = mWorld.y - (sy / neu);
   camera.scale = neu;
   deferTileFetches(280);
-  coverageDirty = true;
   stateDirty = true;
 }
 
@@ -1283,7 +1288,6 @@ function fitCameraToBounds(bounds, paddingPx = 60) {
   camera.scale = newScale;
   camera.x = cx - (viewWidth / (2 * camera.scale));
   camera.y = cy - (viewHeight / (2 * camera.scale));
-  coverageDirty = true;
   stateDirty = true;
 }
 
@@ -1293,7 +1297,6 @@ function focusServer(mode = 'fit', radiusPx = 600) {
   } else {
     camera.x = server.x - (viewWidth / 2) / camera.scale;
     camera.y = server.y - (viewHeight / 2) / camera.scale;
-    coverageDirty = true;
     stateDirty = true;
   }
 }
@@ -1776,8 +1779,7 @@ function drawGrid(subtle = false) {
 function drawStatic() {
   if (networkDirty) recomputeNetwork();
   if (showCoverage && coverageDirty) {
-    const isInteracting = !!(currentDrag || panning || emptyPanCandidate?.moved || pinchState);
-    updateCoverageCanvas(isInteracting);
+    updateCoverageCanvas();
   }
 
   ctx.setTransform(viewDpr, 0, 0, viewDpr, 0, 0);
@@ -2370,7 +2372,6 @@ function panViaMinimap(e) {
   const wy = (sy - mm.offY) / mm.ms + mm.b.minY;
   camera.x = wx - (viewWidth / 2) / camera.scale;
   camera.y = wy - (viewHeight / 2) / camera.scale;
-  coverageDirty = true;
   stateDirty = true;
 }
 
@@ -2631,7 +2632,6 @@ canvas.addEventListener('pointermove', e => {
     camera.x = pinchState.midWorldX - (midSx / neu);
     camera.y = pinchState.midWorldY - (midSy / neu);
     deferTileFetches(280);
-    coverageDirty = true;
     stateDirty = true;
     return;
   }
@@ -2645,7 +2645,6 @@ canvas.addEventListener('pointermove', e => {
     camera.x -= dx;
     camera.y -= dy;
     lastMouse = s;
-    coverageDirty = true;
     stateDirty = true;
     return;
   }
@@ -2658,7 +2657,6 @@ canvas.addEventListener('pointermove', e => {
     if (emptyPanCandidate.moved) {
       camera.x -= (s.x - emptyPanCandidate.lastSx) / camera.scale;
       camera.y -= (s.y - emptyPanCandidate.lastSy) / camera.scale;
-      coverageDirty = true;
       stateDirty = true;
     }
     emptyPanCandidate.lastSx = s.x;
@@ -2735,7 +2733,7 @@ function finishCanvasPointer(e) {
 
     currentDrag = null;
     downInfo = null;
-    if (showCoverage && coverageDirty) updateCoverageCanvas(false);
+    if (showCoverage && coverageDirty) updateCoverageCanvas();
   }
 }
 
