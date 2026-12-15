@@ -1,4 +1,4 @@
-# LoRaHiveSim — v1.7.4
+# LoRaHiveSim — v1.7.5
 
 > **Realistic 868 MHz LoRa terrain, relief & relay placement planner** featuring **3D DEM relief with ITU-R P.526 Deygout diffraction**, **open-source basemaps (OpenTopoMap, OpenStreetMap, IGN France Plan V2 & Satellite)**, **AWS Terrarium & `.ASC` DEM loaders**, **one-click Overpass OSM obstacles with 2.5D heights**, **Fresnel & terrain elevation profile charts**, **automatic relay spot suggestions**, **Two-Ray Ground RF propagation**, **coverage heatmap**, and **bilingual mobile-first UI (EN/FR)**.  
 > License: **MIT**
@@ -9,7 +9,7 @@
 
 LoRaHiveSim simulates **868 MHz LoRa propagation** between **mesh hives (relaying by default, toggleable per hive for battery-only leaves)**, **optional dedicated hilltop relays (solar/mains masts)**, and a **central server / gateway** over real terrain. It helps you decide **where to place hives and relays on hills or high ground, what mast heights/gains are required, and how LoRa settings (SF/BW/margin) perform across real relief and buildings/forests**.
 
-- **Version**: 1.7.4 (SemVer)
+- **Version**: 1.7.5 (SemVer)
 - **Languages**: English / French (auto-detected, switchable)
 - **License**: MIT
 
@@ -115,6 +115,7 @@ node --test tests/physics.test.js
 
 ## 📜 Changelog
 
+- **1.7.5** — Unmapped-clutter loss now defaults to 0 dB/km (pure computed physics); optional.
 - **1.7.4** — New "unmapped clutter (dB/km)" loss (default 3) for hedges/lone trees absent from OSM; tunable and saved with state.
 - **1.7.3** — 🌲 button in the top bar to hide/show obstacles (they keep affecting the network).
 - **1.7.2** — Coverage computed once over fixed bounds (relief extent or radio range), progressively, independent of the camera: pan/zoom no longer changes it.

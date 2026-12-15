@@ -1,4 +1,4 @@
-const APP_VERSION = window.APP_VERSION || "1.7.4";
+const APP_VERSION = window.APP_VERSION || "1.7.5";
 
 const P = window.LoRaPhysics;
 const {
@@ -334,7 +334,7 @@ for (let s = 0; s < SECTORS; s++) {
 }
 
 let MAX_OBSTACLE_DB = 35;
-let CLUTTER_DB_PER_KM = 3;
+let CLUTTER_DB_PER_KM = 0;
 let ALPHA_MIN = 0.08;
 let useCumulativeAttenuation = true;
 let DEBUG_ANGLE = false;
