@@ -1,4 +1,4 @@
-# LoRaHiveSim — v1.7.2
+# LoRaHiveSim — v1.7.3
 
 > **Realistic 868 MHz LoRa terrain, relief & relay placement planner** featuring **3D DEM relief with ITU-R P.526 Deygout diffraction**, **open-source basemaps (OpenTopoMap, OpenStreetMap, IGN France Plan V2 & Satellite)**, **AWS Terrarium & `.ASC` DEM loaders**, **one-click Overpass OSM obstacles with 2.5D heights**, **Fresnel & terrain elevation profile charts**, **automatic relay spot suggestions**, **Two-Ray Ground RF propagation**, **coverage heatmap**, and **bilingual mobile-first UI (EN/FR)**.  
 > License: **MIT**
@@ -9,7 +9,7 @@
 
 LoRaHiveSim simulates **868 MHz LoRa propagation** between **mesh hives (relaying by default, toggleable per hive for battery-only leaves)**, **optional dedicated hilltop relays (solar/mains masts)**, and a **central server / gateway** over real terrain. It helps you decide **where to place hives and relays on hills or high ground, what mast heights/gains are required, and how LoRa settings (SF/BW/margin) perform across real relief and buildings/forests**.
 
-- **Version**: 1.7.2 (SemVer)
+- **Version**: 1.7.3 (SemVer)
 - **Languages**: English / French (auto-detected, switchable)
 - **License**: MIT
 
@@ -115,6 +115,7 @@ node --test tests/physics.test.js
 
 ## 📜 Changelog
 
+- **1.7.3** — 🌲 button in the top bar to hide/show obstacles (they keep affecting the network).
 - **1.7.2** — Coverage computed once over fixed bounds (relief extent or radio range), progressively, independent of the camera: pan/zoom no longer changes it.
 - **1.7.1** — Overpass: dropped broken mirror (private.coffee: `open64 … osm3s_osm_base`), error message now lists every endpoint tried.
 - **1.7.0** — **UX & coverage overhaul**: coverage heatmap now sampled on a world-anchored lattice (stable when panning) and limited to the loaded relief; imported OSM/GeoJSON obstacles are locked (not draggable); new "Show obstacles" toggle and "Clear obstacles" button; demo-terrain and "Suggest relay spots" UI removed; sidebar simplified (collapsible sections, duplicate geo fields hidden); explicit health-pill legend and profile-chart legend; relief grid raised to 192×192.

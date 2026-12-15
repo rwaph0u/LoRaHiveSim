@@ -1,4 +1,4 @@
-const APP_VERSION = window.APP_VERSION || "1.7.2";
+const APP_VERSION = window.APP_VERSION || "1.7.3";
 
 const P = window.LoRaPhysics;
 const {
@@ -125,6 +125,7 @@ const use3dObstaclesChk = document.getElementById("use3dObstaclesChk");
 const clearTerrainBtn = document.getElementById("clearTerrainBtn");
 const clearObstaclesBtn = document.getElementById("clearObstaclesBtn");
 const showObstaclesChk = document.getElementById("showObstaclesChk");
+const obstacleToggleBtn = document.getElementById("obstacleToggleBtn");
 const mapStatus = document.getElementById("mapStatus");
 
 // Context & Selection Panels
@@ -4537,12 +4538,16 @@ if (importDemBtn && importDemFile) {
   });
 }
 
-if (showObstaclesChk) {
-  showObstaclesChk.addEventListener('change', () => {
-    showObstacles = showObstaclesChk.checked;
-    stateDirty = true;
-  });
+function setObstaclesVisible(v) {
+  showObstacles = !!v;
+  if (showObstaclesChk) showObstaclesChk.checked = showObstacles;
+  if (obstacleToggleBtn) obstacleToggleBtn.classList.toggle('active', showObstacles);
+  // Hidden obstacles stay in the simulation (they still attenuate the network); only drawing is skipped.
+  if (!showObstacles && selected && selected.type === 'obstacle') setSelected(null);
+  stateDirty = true;
 }
+if (showObstaclesChk) showObstaclesChk.addEventListener('change', () => setObstaclesVisible(showObstaclesChk.checked));
+if (obstacleToggleBtn) obstacleToggleBtn.addEventListener('click', () => setObstaclesVisible(!showObstacles));
 
 if (clearObstaclesBtn) {
   clearObstaclesBtn.addEventListener('click', () => {
