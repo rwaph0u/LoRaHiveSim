@@ -1,4 +1,4 @@
-const APP_VERSION = window.APP_VERSION || "1.7.5";
+const APP_VERSION = window.APP_VERSION || "1.7.6";
 
 const P = window.LoRaPhysics;
 const {
@@ -4307,6 +4307,9 @@ if (mapRadiusSelect) {
     if (Number.isFinite(r) && r > 0) {
       geoRef.radiusKm = r;
       stateDirty = true;
+      setMapStatus(currentLang === 'fr'
+        ? `Rayon ${r} km sélectionné : cliquez « Charger relief » pour appliquer (zone ${2 * r}×${2 * r} km).`
+        : `${r} km radius selected: click “Load Relief” to apply (${2 * r}×${2 * r} km area).`);
     }
   });
 }
@@ -4368,6 +4371,9 @@ async function loadRealTerrainForCurrentLocation() {
   }
 
   const mppAuto = clamp(Math.round((radiusKm * 1000) / 500), 2, 50);
+  // A previous measurement is expressed in old pixels/scale: drop it.
+  measurePts.length = 0;
+  if (measureResult) measureResult.textContent = '';
   metersPerPixel = mppAuto;
   mppInput.value = metersPerPixel;
   if (geoMPP) geoMPP.value = metersPerPixel;
