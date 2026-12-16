@@ -1,4 +1,4 @@
-const APP_VERSION = window.APP_VERSION || "1.7.6";
+const APP_VERSION = window.APP_VERSION || "1.7.7";
 
 const P = window.LoRaPhysics;
 const {

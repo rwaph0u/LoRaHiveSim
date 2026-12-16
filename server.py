@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LoRaHiveSim v1.7.6 — Local static server + same-origin & JSONP map/DEM proxy.
+LoRaHiveSim v1.7.7 — Local static server + same-origin & JSONP map/DEM proxy.
 
 Serves LoRaHiveSim static files and exposes both /api/* routes AND root-level
 asset fallbacks (health.js, elev-grid.js, geocode.js, tile-proxy.png) so
@@ -32,7 +32,7 @@ except ImportError:
     PilImage = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-APP_VERSION = "1.7.6"
+APP_VERSION = "1.7.7"
 USER_AGENT = "LoRaHiveSim/1.6 (https://github.com/rwaph0u/LoRaHiveSim)"
 TILE_TIMEOUT_SEC = 10.0
 API_TIMEOUT_SEC = 10.0
