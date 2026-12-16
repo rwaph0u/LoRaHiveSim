@@ -1,4 +1,4 @@
-const APP_VERSION = window.APP_VERSION || "1.7.7";
+const APP_VERSION = window.APP_VERSION || "1.7.8";
 
 const P = window.LoRaPhysics;
 const {
@@ -261,6 +261,7 @@ const server = {
   heightM: 10,
   antennaGainDbi: 5,
   canRelay: true,
+  ackPulses: [],
   dutyBlockedUntil: 0
 };
 
@@ -1163,7 +1164,7 @@ function addObstaclesBatch(batch) {
       }
     }
   }
-  invalidateRf(true);
+  invalidateRf(!pendingOsmImportMeta);
 }
 
 function getPolygonPath2D(obstacle) {
@@ -1553,6 +1554,8 @@ function updateWaves() {
         const k = keyOS(o.origin, o.data.seq);
         if (!serverSeen.has(k)) {
           serverSeen.add(k);
+          server.ackPulses ||= [];
+          server.ackPulses.push({ seq: o.data.seq, t: currentTime });
           stats.dataDelivered++;
           statsDirty = true;
           stateDirty = true;
@@ -2012,7 +2015,7 @@ function drawStatic() {
   // Constant screen-space radii for network nodes so markers never balloon on zoom
   const relayScreenR = 9;
   const hiveScreenR = 7.5;
-  const serverScreenR = 9;
+  const serverScreenR = 9.5;
   const drawNodeLabel = (text, x, y, font) => {
     ctx.save();
     ctx.font = font;
@@ -2027,20 +2030,33 @@ function drawStatic() {
     ctx.restore();
   };
 
-  // ACK halos
+  // ACK halos (includes central server RX/TX pulse and node ACK confirmations)
   const now = performance.now(), pulseDuration = 2000;
-  for (const n of [...relays, ...hives]) {
+  for (const n of [server, ...relays, ...hives]) {
     if (!n.ackPulses) continue;
     n.ackPulses = n.ackPulses.filter(p => (now - p.t) < pulseDuration);
-    const baseR = (n.role === 'relay' || relays.includes(n)) ? relayScreenR : hiveScreenR;
+    const isSrv = (n === server);
+    const baseR = isSrv ? serverScreenR : ((n.role === 'relay' || relays.includes(n)) ? relayScreenR : hiveScreenR);
+    const maxExpand = isSrv ? 34 : 22;
     for (const p of n.ackPulses) {
       const k = Math.min(1, (now - p.t) / pulseDuration);
+      const fade = 1 - k;
       const s = w2s(n.x, n.y);
       ctx.beginPath();
-      ctx.arc(s.x, s.y, baseR + 4 + 14 * k, 0, TWO_PI);
-      ctx.strokeStyle = `rgba(0,200,0,${1 - k})`;
-      ctx.lineWidth = 2.5;
+      ctx.arc(s.x, s.y, baseR + 4 + maxExpand * k, 0, TWO_PI);
+      ctx.strokeStyle = `rgba(15,23,42,${0.65 * fade})`;
+      ctx.lineWidth = isSrv ? 7 : 5;
       ctx.stroke();
+
+      ctx.strokeStyle = isSrv ? `rgba(255,95,0,${fade})` : `rgba(34,197,94,${fade})`;
+      ctx.lineWidth = isSrv ? 3.8 : 2.8;
+      ctx.stroke();
+
+      if (isSrv) {
+        ctx.strokeStyle = `rgba(255,248,210,${0.85 * fade})`;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
     }
   }
 
@@ -2144,47 +2160,85 @@ function drawStatic() {
 
   // Server
   const ss = w2s(server.x, server.y);
+  ctx.beginPath();
+  ctx.arc(ss.x, ss.y, serverScreenR + 5, 0, TWO_PI);
+  ctx.strokeStyle = 'rgba(255,255,255,0.88)';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(220,38,38,0.92)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
   ctx.fillStyle = '#dc2626';
   ctx.beginPath();
   ctx.arc(ss.x, ss.y, serverScreenR, 0, TWO_PI);
   ctx.fill();
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2.5;
   ctx.strokeStyle = '#ffffff';
   ctx.stroke();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(15,23,42,0.75)';
+  ctx.stroke();
+
   if (selected && selected.type === 'server') {
     ctx.beginPath();
-    ctx.arc(ss.x, ss.y, serverScreenR + 4.5, 0, TWO_PI);
-    ctx.strokeStyle = 'rgba(0,120,255,0.9)';
-    ctx.lineWidth = 2.5;
+    ctx.arc(ss.x, ss.y, serverScreenR + 9, 0, TWO_PI);
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = 5.5;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(0,120,255,0.95)';
+    ctx.lineWidth = 3;
     ctx.stroke();
   }
   const srvAltSuffix = currentTerrain ? ` · ${sampleTerrainElevation(currentTerrain, server.x, server.y).toFixed(0)}m` : '';
-  drawNodeLabel(`${server.id} (${server.heightM ?? 10}m${srvAltSuffix})`, ss.x, ss.y - serverScreenR - 6, `600 ${labelFontPx}px sans-serif`);
+  drawNodeLabel(`${server.id} (${server.heightM ?? 10}m${srvAltSuffix})`, ss.x, ss.y - serverScreenR - 8, `600 ${labelFontPx}px sans-serif`);
 }
 
 function drawWaves() {
   ctx.setTransform(viewDpr, 0, 0, viewDpr, 0, 0);
-  ctx.lineWidth = 2;
+  const nowMs = performance.now();
+  ctx.save();
+  ctx.lineCap = 'butt';
   for (const o of waves) {
     const cap = o.maxRadius ?? getRange();
     const s = w2s(o.x, o.y);
     const radiusScreen = Math.min(o.r, cap) * camera.scale;
     if (radiusScreen <= 0.5) continue;
 
+    const isServerOrAck = (o.type === 'ACK' || o.emitterId === server.id);
+    const progress = (nowMs - o.startTime) / WAVE_DURATION_MS;
+    const tailFade = realistic
+      ? (progress <= 1 ? 1 : clamp(1 - (progress - 1) / 0.1, 0, 1))
+      : clamp(o.alpha / Math.max(0.01, o.startAlpha), 0, 1);
+    if (tailFade <= 0.01) continue;
+
     for (let i = 0; i < SECTORS; i++) {
       const a0 = i * SECTOR_RAD;
       const a1 = (i + 1) * SECTOR_RAD;
-      const eff = o.alpha * o.alphaSectors[i];
-      if (eff <= 0.01) continue;
+      const rawEff = clamp(o.alpha * o.alphaSectors[i], 0, 1);
+      if (rawEff <= 0.005) continue;
+      const vis = clamp((0.35 + 0.65 * Math.pow(rawEff, 0.45)) * tailFade, 0, 1);
 
       ctx.beginPath();
       ctx.arc(s.x, s.y, radiusScreen, a0, a1, false);
-      ctx.strokeStyle = o.type === 'DATA'
-        ? `rgba(0,150,255,${Math.min(1, eff)})`
-        : `rgba(255,165,0,${Math.min(1, eff)})`;
+      ctx.lineWidth = isServerOrAck ? 8.5 : 6.5;
+      ctx.strokeStyle = `rgba(15,23,42,${(isServerOrAck ? 0.78 : 0.62) * vis})`;
+      ctx.stroke();
+
+      ctx.lineWidth = isServerOrAck ? 4.5 : 3.4;
+      ctx.strokeStyle = isServerOrAck
+        ? `rgba(255,95,0,${Math.min(1, 0.2 + 0.85 * vis)})`
+        : `rgba(14,165,233,${Math.min(1, 0.2 + 0.85 * vis)})`;
+      ctx.stroke();
+
+      ctx.lineWidth = isServerOrAck ? 1.8 : 1.2;
+      ctx.strokeStyle = isServerOrAck
+        ? `rgba(255,248,210,${0.92 * vis})`
+        : `rgba(224,242,254,${0.85 * vis})`;
       ctx.stroke();
     }
   }
+  ctx.restore();
 }
 
 function renderState() {
@@ -3247,6 +3301,7 @@ function resetBoard() {
   obstacles = [];
   waves = [];
   pendingRelays = [];
+  server.ackPulses = [];
   suggestedRelays = [];
   spatialIndex.clear();
   path2DCache.clear();
@@ -3696,6 +3751,7 @@ function loadState(obj, opts) {
 
   waves = [];
   pendingRelays = [];
+  server.ackPulses = [];
   invalidateRf(true);
   recomputeNetwork();
   setSelected(null);
@@ -3914,14 +3970,19 @@ function importGeoJSONAsync(text, options) {
         debug('Worker error: ' + (error.message || 'Unknown worker error'));
         geoProgress.style.display = 'none';
         loadGeoBtn.disabled = false;
-        if (pendingOsmImport) {
-          pendingOsmImport = false;
+        if (pendingOsmImportMeta) {
+          pendingOsmImportMeta = null;
           setMapStatus(error.message || 'OSM worker error', true);
         }
       };
     } catch (e) {
       debug('Worker creation failed, falling back to sync import: ' + e.message);
       importGeoJSONSync(text, options.originLat, options.originLon, options.metersPerPixel);
+      if (pendingOsmImportMeta) {
+        const meta = pendingOsmImportMeta;
+        pendingOsmImportMeta = null;
+        setMapStatus(formatOsmImportedMessage(obstacles.length, meta));
+      }
       return;
     }
   }
@@ -3946,6 +4007,7 @@ function handleWorkerMessage(e) {
       path2DCache.clear();
       waves = [];
       pendingRelays = [];
+      server.ackPulses = [];
       setSelected(null);
       invalidateRf(true);
     }
@@ -3958,9 +4020,10 @@ function handleWorkerMessage(e) {
     geoProgress.style.display = 'none';
     loadGeoBtn.disabled = false;
     log(`GeoJSON import complete: ${payload.count} features processed from ${payload.features} total`);
-    if (pendingOsmImport) {
-      pendingOsmImport = false;
-      setMapStatus(currentLang === 'fr' ? `${payload.count} obstacles OSM importés.` : `${payload.count} OSM obstacles imported.`);
+    if (pendingOsmImportMeta) {
+      const meta = pendingOsmImportMeta;
+      pendingOsmImportMeta = null;
+      setMapStatus(formatOsmImportedMessage(payload.count, meta));
     }
     invalidateRf(true);
     recomputeNetwork();
@@ -3972,8 +4035,8 @@ function handleWorkerMessage(e) {
   } else if (type === 'error') {
     geoProgress.style.display = 'none';
     loadGeoBtn.disabled = false;
-    if (pendingOsmImport) {
-      pendingOsmImport = false;
+    if (pendingOsmImportMeta) {
+      pendingOsmImportMeta = null;
       setMapStatus(payload || 'OSM worker error', true);
     }
     debug('Worker import error: ' + payload);
@@ -3996,6 +4059,7 @@ function importGeoJSONSync(text, originLat, originLon, mpp) {
     path2DCache.clear();
     waves = [];
     pendingRelays = [];
+    server.ackPulses = [];
     setSelected(null);
   }
 
@@ -4099,7 +4163,8 @@ function importGeoJSONSync(text, originLat, originLon, mpp) {
             heightM,
             bounds,
             material,
-            k: absorption
+            k: absorption,
+            locked: true
           };
           obstacles.push(no);
           spatialIndex.add(no);
@@ -4477,7 +4542,22 @@ if (mapSearchInput) {
 }
 if (loadRealTerrainBtn) loadRealTerrainBtn.addEventListener('click', loadRealTerrainForCurrentLocation);
 
-let pendingOsmImport = false;
+let pendingOsmImportMeta = null;
+function formatOsmImportedMessage(count, meta) {
+  const isFr = currentLang === 'fr';
+  if (meta && meta.buildingsSkippedDueToSize) {
+    return isFr
+      ? `${count} obstacles OSM importés (forêts/zones ±${meta.radiusKm} km ; bâtiments ignorés car zone trop dense).`
+      : `${count} OSM obstacles imported (forests/zones ±${meta.radiusKm} km; buildings skipped due to area size).`;
+  }
+  if (meta && meta.buildingsCappedRadiusKm) {
+    return isFr
+      ? `${count} obstacles OSM importés (forêts/zones ±${meta.radiusKm} km, bâtiments ±${meta.buildingsCappedRadiusKm} km).`
+      : `${count} OSM obstacles imported (forests/zones ±${meta.radiusKm} km, buildings ±${meta.buildingsCappedRadiusKm} km).`;
+  }
+  return isFr ? `${count} obstacles OSM importés.` : `${count} OSM obstacles imported.`;
+}
+
 if (loadOsmObstaclesBtn) {
   loadOsmObstaclesBtn.addEventListener('click', async () => {
     if (!fetchOverpassObstacles) return;
@@ -4489,8 +4569,14 @@ if (loadOsmObstaclesBtn) {
       return;
     }
     loadOsmObstaclesBtn.disabled = true;
-    pendingOsmImport = false;
-    setMapStatus(currentLang === 'fr' ? 'Import des forêts/bâtiments OSM…' : 'Fetching OSM forests & buildings…');
+    pendingOsmImportMeta = null;
+    if (radiusKm >= 10) {
+      setMapStatus(currentLang === 'fr'
+        ? `Import des forêts/bâtiments OSM (±${radiusKm} km, peut prendre 15–30 s)…`
+        : `Fetching OSM forests & buildings (±${radiusKm} km, may take 15–30 s)…`);
+    } else {
+      setMapStatus(currentLang === 'fr' ? 'Import des forêts/bâtiments OSM…' : 'Fetching OSM forests & buildings…');
+    }
     try {
       geoRef.enabled = true;
       geoRef.originLat = lat;
@@ -4507,24 +4593,30 @@ if (loadOsmObstaclesBtn) {
         setMapStatus(currentLang === 'fr' ? 'Aucun obstacle OSM trouvé dans cette zone.' : 'No OSM obstacles found in this area.');
         return;
       }
+      const meta = {
+        radiusKm,
+        buildingsCappedRadiusKm: res.buildingsCappedRadiusKm || null,
+        buildingsSkippedDueToSize: !!res.buildingsSkippedDueToSize
+      };
       setMapStatus(currentLang === 'fr' ? `Import de ${res.featureCount} obstacles OSM…` : `Importing ${res.featureCount} OSM obstacles…`);
       if (res.geojsonText.length > 50000) {
-        pendingOsmImport = true;
+        const simplifyTol = Math.max(2, Math.min(12, Math.round(metersPerPixel * 0.3)));
+        pendingOsmImportMeta = meta;
         importGeoJSONAsync(res.geojsonText, {
           originLat: lat,
           originLon: lon,
           metersPerPixel,
-          simplifyToleranceMeters: 2,
+          simplifyToleranceMeters: simplifyTol,
           minAreaM2: 20,
           batchSize: 800
         });
       } else {
         importGeoJSONSync(res.geojsonText, lat, lon, metersPerPixel);
-        setMapStatus(currentLang === 'fr' ? `${res.featureCount} obstacles OSM importés.` : `${res.featureCount} OSM obstacles imported.`);
+        setMapStatus(formatOsmImportedMessage(res.featureCount, meta));
       }
       log(`Overpass OSM loaded ${res.featureCount} polygon features.`);
     } catch (err) {
-      pendingOsmImport = false;
+      pendingOsmImportMeta = null;
       setMapStatus(err.message || 'OSM import failed', true);
       debug('Overpass error: ' + (err.message || err));
     } finally {

@@ -762,3 +762,31 @@ test('evaluateLink: unmapped clutter loss reduces margin by dB/km * distance', (
   const b = P.evaluateLink(tx, rx, [], { ...base, clutterDbPerKm: 4 });
   assert.ok(Math.abs((a.marginDb - b.marginDb) - 20) < 1e-6);
 });
+
+test('MapData Overpass query sizing & OOM remark handling', () => {
+  const q20 = MapData.buildOverpassQuery(45.6279, 3.6522, 20, { includeBuildings: true });
+  assert.equal(q20.ovMaxSize, 134217728);
+  assert.equal(q20.ovTimeout, 60);
+  assert.equal(q20.buildingsCappedRadiusKm, 5);
+  assert.notEqual(q20.bldgBbox, q20.bbox);
+  assert.ok(q20.query.includes('[timeout:60][maxsize:134217728]'));
+  assert.ok(q20.query.includes(`way["building"](${q20.bldgBbox});`));
+  assert.ok(q20.query.includes(`way["landuse"~"forest|wood|residential|industrial|commercial"](${q20.bbox});`));
+
+  const q5 = MapData.buildOverpassQuery(45.6279, 3.6522, 5, { includeBuildings: true });
+  assert.equal(q5.ovMaxSize, 67108864);
+  assert.equal(q5.buildingsCappedRadiusKm, null);
+  assert.equal(q5.bldgBbox, q5.bbox);
+
+  assert.throws(
+    () => MapData.parseOverpassResponseText(
+      JSON.stringify({
+        elements: [{ type: 'node', id: 1, lat: 45, lon: 3 }],
+        remark: 'runtime error: Query ran out of memory in "query" at line 3.'
+      }),
+      'application/json'
+    ),
+    /out of memory/i
+  );
+});
+

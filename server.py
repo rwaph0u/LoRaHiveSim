@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LoRaHiveSim v1.7.7 — Local static server + same-origin & JSONP map/DEM proxy.
+LoRaHiveSim v1.7.8 — Local static server + same-origin & JSONP map/DEM proxy.
 
 Serves LoRaHiveSim static files and exposes both /api/* routes AND root-level
 asset fallbacks (health.js, elev-grid.js, geocode.js, tile-proxy.png) so
@@ -10,6 +10,7 @@ reliably even if a proxy filters /api/* or fetch() fails.
 
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+import gzip
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -32,11 +33,12 @@ except ImportError:
     PilImage = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-APP_VERSION = "1.7.7"
+APP_VERSION = "1.7.8"
 USER_AGENT = "LoRaHiveSim/1.6 (https://github.com/rwaph0u/LoRaHiveSim)"
 TILE_TIMEOUT_SEC = 10.0
 API_TIMEOUT_SEC = 10.0
-OVERPASS_TIMEOUT_SEC = 20.0
+OVERPASS_TIMEOUT_SEC = 55.0
+OVERPASS_TOTAL_BUDGET_SEC = 95.0
 MAX_OVERPASS_BODY = 32 * 1024
 UPSTREAM_TILE_SEM = threading.Semaphore(6)
 
@@ -128,7 +130,12 @@ def _validate_overpass_json(data, content_type=""):
     if not isinstance(parsed, dict) or not isinstance(parsed.get("elements"), list):
         return False, "Missing Overpass elements array"
     remark = str(parsed.get("remark") or "")
-    if len(parsed["elements"]) == 0 and "runtime error" in remark.lower():
+    remark_low = remark.lower()
+    if "runtime error" in remark_low and (
+        len(parsed["elements"]) == 0
+        or "out of memory" in remark_low
+        or "timed out" in remark_low
+    ):
         return False, f"Overpass runtime error: {remark}"
     return True, None
 
@@ -206,6 +213,9 @@ def fetch_upstream(url, method="GET", body=None, headers=None, timeout=TILE_TIME
     req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = resp.read()
+        ce = (resp.headers.get("Content-Encoding") or "").lower()
+        if "gzip" in ce and data:
+            data = gzip.decompress(data)
         ct = resp.headers.get("Content-Type") or "application/octet-stream"
         return resp.status, ct, data
 
@@ -638,16 +648,30 @@ class LoRaHiveSimHandler(SimpleHTTPRequestHandler):
             self._req_logged = True
             path_only = urllib.parse.urlsplit(self.path).path
             print(f"[REQ {time.strftime('%H:%M:%S')}] {self.command} {path_only} -> {status}", flush=True)
+            out_data = data
+            use_gzip = False
+            accept_enc = (self.headers.get("Accept-Encoding") or "").lower()
+            if (
+                status == 200
+                and len(data) > 4096
+                and content_type.startswith(("application/json", "text/", "application/javascript"))
+                and "gzip" in accept_enc
+            ):
+                out_data = gzip.compress(data, compresslevel=5)
+                use_gzip = True
             self.send_response(status)
             self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(len(out_data)))
             if path_only.startswith("/api/") or path_only in DYNAMIC_PATHS:
                 self.send_header("Access-Control-Allow-Origin", "*")
             if cache_control:
                 self.send_header("Cache-Control", cache_control)
             self.end_headers()
             if self.command != "HEAD":
-                self.wfile.write(data)
+                self.wfile.write(out_data)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -781,23 +805,31 @@ class LoRaHiveSimHandler(SimpleHTTPRequestHandler):
                     candidates.append(last_mirror)
 
         for m in (
-            "https://overpass-api.de/api/interpreter",
             dresel_mirror,
+            "https://overpass-api.de/api/interpreter",
             "https://maps.vk.com/osm/tools/overpass/api/interpreter",
-                    "https://lz4.overpass-api.de/api/interpreter",
+            "https://lz4.overpass-api.de/api/interpreter",
         ):
             if m and m not in candidates:
                 candidates.append(m)
 
         errors = []
+        deadline = time.monotonic() + OVERPASS_TOTAL_BUDGET_SEC
         for mirror in candidates:
+            remaining = deadline - time.monotonic()
+            if remaining < 5.0:
+                errors.append("Overpass total timeout budget reached")
+                break
             try:
                 status, ct, data = fetch_upstream(
                     mirror,
                     method="POST",
                     body=encoded_body,
-                    headers={"Content-Type": "application/x-www-form-urlencoded"},
-                    timeout=OVERPASS_TIMEOUT_SEC,
+                    headers={
+                        "Content-Type": "application/x-www-form-urlencoded",
+                        "Accept-Encoding": "gzip",
+                    },
+                    timeout=min(OVERPASS_TIMEOUT_SEC, remaining),
                 )
                 if status != 200:
                     errors.append(f"{mirror}: HTTP {status}")

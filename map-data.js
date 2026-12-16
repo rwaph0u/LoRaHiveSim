@@ -1,4 +1,4 @@
-// LoRaHiveSim — Open-Source Maps, Terrarium/ASCII DEM, Hillshade & Overpass OSM Loader (v1.7.7)
+// LoRaHiveSim — Open-Source Maps, Terrarium/ASCII DEM, Hillshade & Overpass OSM Loader (v1.7.8)
 // UMD module usable in browser main thread and Node.js.
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -397,9 +397,15 @@
       throw new Error('Fetch API unavailable in this environment');
     }
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    let timedOut = false;
+    const timer = ctrl ? setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs) : null;
     try {
       return await fetch(url, { ...options, signal: ctrl ? ctrl.signal : undefined });
+    } catch (err) {
+      if (timedOut) {
+        throw new Error(`Timeout after ${Math.round(timeoutMs / 1000)}s`);
+      }
+      throw err;
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -1586,25 +1592,36 @@
     if (!parsed || !Array.isArray(parsed.elements)) {
       throw new Error('Overpass response missing elements array');
     }
-    if (parsed.elements.length === 0 && typeof parsed.remark === 'string' && /runtime error/i.test(parsed.remark)) {
+    if (
+      typeof parsed.remark === 'string' &&
+      /runtime error/i.test(parsed.remark) &&
+      (parsed.elements.length === 0 || /out of memory|timed out/i.test(parsed.remark))
+    ) {
       throw new Error(`Overpass ${parsed.remark.trim()}`);
     }
     return parsed;
   }
 
-  async function fetchOverpassObstacles(originLat, originLon, radiusKm = 5, opts = {}) {
+  function buildOverpassQuery(originLat, originLon, radiusKm = 5, opts = {}) {
     const rKm = Math.max(0.2, Math.min(25, Number(radiusKm) || 5));
-    const latDelta = (rKm * 1000) / 111320;
     const cosLat = Math.max(0.1, Math.cos((originLat * Math.PI) / 180));
-    const lonDelta = (rKm * 1000) / (111320 * cosLat);
+    const makeBbox = (radKm) => {
+      const latDelta = (radKm * 1000) / 111320;
+      const lonDelta = (radKm * 1000) / (111320 * cosLat);
+      const south = (originLat - latDelta).toFixed(6);
+      const north = (originLat + latDelta).toFixed(6);
+      const west = (originLon - lonDelta).toFixed(6);
+      const east = (originLon + lonDelta).toFixed(6);
+      return `${south},${west},${north},${east}`;
+    };
 
-    const south = (originLat - latDelta).toFixed(6);
-    const north = (originLat + latDelta).toFixed(6);
-    const west = (originLon - lonDelta).toFixed(6);
-    const east = (originLon + lonDelta).toFixed(6);
-    const bbox = `${south},${west},${north},${east}`;
-
+    const bbox = makeBbox(rKm);
     const includeBuildings = opts.includeBuildings !== undefined ? !!opts.includeBuildings : (rKm <= 3);
+    const maxBuildingRadiusKm = Number.isFinite(Number(opts.maxBuildingRadiusKm))
+      ? Math.max(0.5, Number(opts.maxBuildingRadiusKm))
+      : 5;
+    const buildingsCappedRadiusKm = (includeBuildings && rKm > maxBuildingRadiusKm) ? maxBuildingRadiusKm : null;
+    const bldgBbox = includeBuildings ? (buildingsCappedRadiusKm ? makeBbox(buildingsCappedRadiusKm) : bbox) : null;
 
     const parts = [
       `way["landuse"~"forest|wood|residential|industrial|commercial"](${bbox});`,
@@ -1613,15 +1630,32 @@
       `relation["natural"~"wood|water"](${bbox});`
     ];
     if (includeBuildings) {
-      parts.unshift(`way["building"](${bbox});`);
+      parts.unshift(`way["building"](${bldgBbox});`);
     }
 
-    const query = `[out:json][timeout:25][maxsize:16777216];(\n  ${parts.join('\n  ')}\n);\nout body;\n>;\nout skel qt;`;
+    const ovTimeout = rKm >= 10 ? 60 : 35;
+    const ovMaxSize = rKm >= 10 ? 134217728 : 67108864;
+    const query = `[out:json][timeout:${ovTimeout}][maxsize:${ovMaxSize}];(\n  ${parts.join('\n  ')}\n);\nout body;\n>;\nout skel qt;`;
+
+    return {
+      query,
+      rKm,
+      bbox,
+      bldgBbox,
+      includeBuildings,
+      buildingsCappedRadiusKm,
+      ovTimeout,
+      ovMaxSize
+    };
+  }
+
+  async function fetchOverpassObstacles(originLat, originLon, radiusKm = 5, opts = {}) {
+    const spec = buildOverpassQuery(originLat, originLon, radiusKm, opts);
     const useProxy = localProxyAvailable === true || (localProxyAvailable === null ? await detectLocalProxy() : false);
     const proxyOverpassUrl = `${resolvedApiBase || apiUrl('api/')}overpass`;
     const directEndpoints = [
-      'https://overpass-api.de/api/interpreter',
       selectDreselOverpassUrl(originLat, originLon),
+      'https://overpass-api.de/api/interpreter',
       'https://maps.vk.com/osm/tools/overpass/api/interpreter'
     ].filter(Boolean);
     const rawEndpoints = useProxy ? [proxyOverpassUrl, ...directEndpoints] : directEndpoints;
@@ -1630,43 +1664,73 @@
       if (ep && !endpoints.includes(ep)) endpoints.push(ep);
     }
 
-    let lastErr = null;
-    const allErrs = [];
+    const proxyTimeoutMs = spec.rKm >= 10 ? 110000 : 60000;
+    const directTimeoutMs = spec.rKm >= 10 ? 65000 : 35000;
     const hostOf = (u) => { try { return new URL(u, 'http://x').host === 'x' ? 'proxy' : new URL(u).host; } catch (_) { return String(u); } };
-    for (const endpoint of endpoints) {
-      const timeoutMs = endpoint === proxyOverpassUrl ? 45000 : 25000;
-      try {
-        const res = await fetchWithTimeout(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
-          body: 'data=' + encodeURIComponent(query)
-        }, timeoutMs);
-        const text = await res.text();
-        if (!res.ok) {
-          let detail = `Overpass HTTP ${res.status}`;
-          try {
-            const errJson = JSON.parse(text);
-            if (errJson && errJson.error) detail = errJson.error;
-          } catch (_) {}
-          lastErr = new Error(detail);
-          allErrs.push(`${hostOf(endpoint)}: ${detail}`);
-          continue;
+
+    async function tryEndpoints(queryText) {
+      let lastErr = null;
+      const allErrs = [];
+      for (const endpoint of endpoints) {
+        const timeoutMs = endpoint === proxyOverpassUrl ? proxyTimeoutMs : directTimeoutMs;
+        try {
+          const res = await fetchWithTimeout(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+            body: 'data=' + encodeURIComponent(queryText)
+          }, timeoutMs);
+          const text = await res.text();
+          if (!res.ok) {
+            let detail = `Overpass HTTP ${res.status}`;
+            try {
+              const errJson = JSON.parse(text);
+              if (errJson && errJson.error) detail = errJson.error;
+            } catch (_) {}
+            lastErr = new Error(detail);
+            allErrs.push(`${hostOf(endpoint)}: ${detail}`);
+            continue;
+          }
+          const ct = res.headers && typeof res.headers.get === 'function' ? (res.headers.get('content-type') || '') : '';
+          const json = parseOverpassResponseText(text, ct);
+          const fc = overpassToGeoJSON(json);
+          return {
+            fc,
+            geojsonText: JSON.stringify(fc)
+          };
+        } catch (err) {
+          lastErr = err;
+          allErrs.push(`${hostOf(endpoint)}: ${err && err.message ? err.message : err}`);
         }
-        const ct = res.headers && typeof res.headers.get === 'function' ? (res.headers.get('content-type') || '') : '';
-        const json = parseOverpassResponseText(text, ct);
-        const fc = overpassToGeoJSON(json);
-        return {
-          geojson: fc,
-          geojsonText: JSON.stringify(fc),
-          featureCount: fc.features.length
-        };
-      } catch (err) {
-        lastErr = err;
-        allErrs.push(`${hostOf(endpoint)}: ${err && err.message ? err.message : err}`);
       }
+      throw new Error(lastErr ? `Overpass fetch failed [${allErrs.join(' | ')}]` : 'Overpass fetch failed');
     }
 
-    throw new Error(lastErr ? `Overpass fetch failed [${allErrs.join(' | ')}]` : 'Overpass fetch failed');
+    try {
+      const { fc, geojsonText } = await tryEndpoints(spec.query);
+      return {
+        geojson: fc,
+        geojsonText,
+        featureCount: fc.features.length,
+        buildingsCappedRadiusKm: spec.buildingsCappedRadiusKm,
+        buildingsSkippedDueToSize: false
+      };
+    } catch (primaryErr) {
+      if (spec.includeBuildings && spec.rKm > 5) {
+        const fallbackSpec = buildOverpassQuery(originLat, originLon, radiusKm, {
+          ...opts,
+          includeBuildings: false
+        });
+        const { fc, geojsonText } = await tryEndpoints(fallbackSpec.query);
+        return {
+          geojson: fc,
+          geojsonText,
+          featureCount: fc.features.length,
+          buildingsCappedRadiusKm: null,
+          buildingsSkippedDueToSize: true
+        };
+      }
+      throw primaryErr;
+    }
   }
 
   return {
@@ -1682,6 +1746,7 @@
     renderHillshadeCanvas,
     overpassToGeoJSON,
     parseOverpassResponseText,
+    buildOverpassQuery,
     fetchOverpassObstacles
   };
 }));
