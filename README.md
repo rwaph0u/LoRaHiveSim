@@ -9,7 +9,7 @@
 
 LoRaHiveSim simulates **868 MHz LoRa propagation** between **mesh hives (relaying by default, toggleable per hive for battery-only leaves)**, **optional dedicated hilltop relays (solar/mains masts)**, and a **central server / gateway** over real terrain. It helps you decide **where to place hives and relays on hills or high ground, what mast heights/gains are required, and how LoRa settings (SF/BW/margin) perform across real relief and buildings/forests**.
 
-- **1.7.6** (SemVer)
+- **Version**: 1.7.6 (SemVer)
 - **Languages**: English / French (auto-detected, switchable)
 - **License**: MIT
 
