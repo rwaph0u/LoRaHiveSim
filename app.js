@@ -1,4 +1,4 @@
-const APP_VERSION = window.APP_VERSION || "1.7.8";
+const APP_VERSION = window.APP_VERSION || "1.7.9";
 
 const P = window.LoRaPhysics;
 const {
@@ -261,7 +261,6 @@ const server = {
   heightM: 10,
   antennaGainDbi: 5,
   canRelay: true,
-  ackPulses: [],
   dutyBlockedUntil: 0
 };
 
@@ -1435,6 +1434,9 @@ function emitWave(source, type = "DATA", data = null, origin = null, ttl = maxRe
     alphaSectors: new Array(SECTORS).fill(1),
     pathMeters: new Float32Array(SECTORS),
     opticalDepth: new Float32Array(SECTORS),
+    marginSectors: new Float32Array(SECTORS).fill(30),
+    lossSectors: new Float32Array(SECTORS),
+    sectorCursor: 0,
     maxRadius: maxR,
     startTime,
     lastUpdateTime: startTime
@@ -1472,6 +1474,12 @@ function updateWaves() {
   });
 
   const rxNodes = relays.length > 0 ? [...relays, ...hives] : hives;
+  const rfWave = (realistic && waves.length > 0)
+    ? { ...getRfParams(), terrainSamples: 16, shadowDb: 0 }
+    : null;
+  const waveProbe = rfWave
+    ? { role: 'hive', heightM: 1.2, antennaGainDbi: 0, x: 0, y: 0 }
+    : null;
 
   for (const o of waves) {
     const cap = o.maxRadius ?? defaultRange;
@@ -1546,6 +1554,31 @@ function updateWaves() {
       }
     }
 
+    if (rfWave && r1 > 0 && o.marginSectors) {
+      if (o.type === 'DATA') {
+        waveProbe.role = 'server';
+        waveProbe.heightM = isNum(server.heightM) ? server.heightM : 10;
+        waveProbe.antennaGainDbi = isNum(server.antennaGainDbi) ? server.antennaGainDbi : 5;
+      } else {
+        const orig = resolveNode(o.origin);
+        waveProbe.role = 'hive';
+        waveProbe.heightM = (orig && isNum(orig.heightM)) ? orig.heightM : 1.2;
+        waveProbe.antennaGainDbi = (orig && isNum(orig.antennaGainDbi)) ? orig.antennaGainDbi : 0;
+      }
+      const count = (r0 === 0) ? SECTORS : 24;
+      const cur = o.sectorCursor || 0;
+      for (let k = 0; k < count; k++) {
+        const s = (cur + k) % SECTORS;
+        waveProbe.x = o.x + SECTOR_COS[s] * r1;
+        waveProbe.y = o.y + SECTOR_SIN[s] * r1;
+        const linkNoObs = evaluateLink(o, waveProbe, [], rfWave);
+        const obsLossDb = Math.min(MAX_OBSTACLE_DB, NEPER_TO_DB * o.opticalDepth[s]);
+        o.marginSectors[s] = linkNoObs.marginDb - obsLossDb;
+        o.lossSectors[s] = (linkNoObs.terrainLossDb || 0) + obsLossDb;
+      }
+      o.sectorCursor = (cur + count) % SECTORS;
+    }
+
     // Server RX
     if (o.type === 'DATA' && dist(o, server) <= o.r + HIT_TOLERANCE_PX && !o.hit[server.id]) {
       o.hit[server.id] = true;
@@ -1554,8 +1587,6 @@ function updateWaves() {
         const k = keyOS(o.origin, o.data.seq);
         if (!serverSeen.has(k)) {
           serverSeen.add(k);
-          server.ackPulses ||= [];
-          server.ackPulses.push({ seq: o.data.seq, t: currentTime });
           stats.dataDelivered++;
           statsDirty = true;
           stateDirty = true;
@@ -2030,33 +2061,25 @@ function drawStatic() {
     ctx.restore();
   };
 
-  // ACK halos (includes central server RX/TX pulse and node ACK confirmations)
+  // ACK halos (confirmation pulse on hives & relays when an ACK arrives)
   const now = performance.now(), pulseDuration = 2000;
-  for (const n of [server, ...relays, ...hives]) {
+  for (const n of [...relays, ...hives]) {
     if (!n.ackPulses) continue;
     n.ackPulses = n.ackPulses.filter(p => (now - p.t) < pulseDuration);
-    const isSrv = (n === server);
-    const baseR = isSrv ? serverScreenR : ((n.role === 'relay' || relays.includes(n)) ? relayScreenR : hiveScreenR);
-    const maxExpand = isSrv ? 34 : 22;
+    const baseR = (n.role === 'relay' || relays.includes(n)) ? relayScreenR : hiveScreenR;
     for (const p of n.ackPulses) {
       const k = Math.min(1, (now - p.t) / pulseDuration);
       const fade = 1 - k;
       const s = w2s(n.x, n.y);
       ctx.beginPath();
-      ctx.arc(s.x, s.y, baseR + 4 + maxExpand * k, 0, TWO_PI);
-      ctx.strokeStyle = `rgba(15,23,42,${0.65 * fade})`;
-      ctx.lineWidth = isSrv ? 7 : 5;
+      ctx.arc(s.x, s.y, baseR + 4 + 22 * k, 0, TWO_PI);
+      ctx.strokeStyle = `rgba(15,23,42,${0.6 * fade})`;
+      ctx.lineWidth = 5;
       ctx.stroke();
 
-      ctx.strokeStyle = isSrv ? `rgba(255,95,0,${fade})` : `rgba(34,197,94,${fade})`;
-      ctx.lineWidth = isSrv ? 3.8 : 2.8;
+      ctx.strokeStyle = `rgba(34,197,94,${fade})`;
+      ctx.lineWidth = 2.8;
       ctx.stroke();
-
-      if (isSrv) {
-        ctx.strokeStyle = `rgba(255,248,210,${0.85 * fade})`;
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-      }
     }
   }
 
@@ -2197,6 +2220,7 @@ function drawStatic() {
 function drawWaves() {
   ctx.setTransform(viewDpr, 0, 0, viewDpr, 0, 0);
   const nowMs = performance.now();
+  const softBand = Math.max(6, fadeMarginDb);
   ctx.save();
   ctx.lineCap = 'butt';
   for (const o of waves) {
@@ -2215,27 +2239,71 @@ function drawWaves() {
     for (let i = 0; i < SECTORS; i++) {
       const a0 = i * SECTOR_RAD;
       const a1 = (i + 1) * SECTOR_RAD;
-      const rawEff = clamp(o.alpha * o.alphaSectors[i], 0, 1);
-      if (rawEff <= 0.005) continue;
-      const vis = clamp((0.35 + 0.65 * Math.pow(rawEff, 0.45)) * tailFade, 0, 1);
 
-      ctx.beginPath();
-      ctx.arc(s.x, s.y, radiusScreen, a0, a1, false);
-      ctx.lineWidth = isServerOrAck ? 8.5 : 6.5;
-      ctx.strokeStyle = `rgba(15,23,42,${(isServerOrAck ? 0.78 : 0.62) * vis})`;
-      ctx.stroke();
+      if (realistic && o.marginSectors) {
+        const marginDb = o.marginSectors[i];
+        if (marginDb < 0) continue; // Undecodable / blocked by terrain or obstacles
 
-      ctx.lineWidth = isServerOrAck ? 4.5 : 3.4;
-      ctx.strokeStyle = isServerOrAck
-        ? `rgba(255,95,0,${Math.min(1, 0.2 + 0.85 * vis)})`
-        : `rgba(14,165,233,${Math.min(1, 0.2 + 0.85 * vis)})`;
-      ctx.stroke();
+        const lossDb = o.lossSectors ? o.lossSectors[i] : 0;
+        const attFactor = clamp(1 - lossDb / 40, 0.35, 1);
 
-      ctx.lineWidth = isServerOrAck ? 1.8 : 1.2;
-      ctx.strokeStyle = isServerOrAck
-        ? `rgba(255,248,210,${0.92 * vis})`
-        : `rgba(224,242,254,${0.85 * vis})`;
-      ctx.stroke();
+        if (marginDb >= softBand) {
+          const strength = clamp((marginDb - softBand) / 25, 0, 1);
+          const vis = clamp((0.68 + 0.32 * strength) * (0.55 + 0.45 * attFactor) * tailFade, 0, 1);
+          const wScale = 0.65 + 0.35 * attFactor;
+
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, radiusScreen, a0, a1, false);
+          ctx.lineWidth = (isServerOrAck ? 8.0 : 6.2) * wScale;
+          ctx.strokeStyle = `rgba(15,23,42,${(isServerOrAck ? 0.78 : 0.64) * vis})`;
+          ctx.stroke();
+
+          ctx.lineWidth = (isServerOrAck ? 4.2 : 3.2) * wScale;
+          ctx.strokeStyle = isServerOrAck
+            ? `rgba(255,95,0,${Math.min(1, 0.15 + 0.85 * vis)})`
+            : `rgba(14,165,233,${Math.min(1, 0.15 + 0.85 * vis)})`;
+          ctx.stroke();
+
+          if (attFactor > 0.65) {
+            ctx.lineWidth = isServerOrAck ? 1.6 : 1.1;
+            ctx.strokeStyle = isServerOrAck
+              ? `rgba(255,248,210,${0.9 * vis * attFactor})`
+              : `rgba(224,242,254,${0.85 * vis * attFactor})`;
+            ctx.stroke();
+          }
+        } else {
+          const mFrac = clamp(marginDb / softBand, 0, 1);
+          const vis = clamp((0.24 + 0.44 * mFrac) * tailFade, 0, 1);
+          const wScale = 0.52 + 0.28 * mFrac;
+
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, radiusScreen, a0, a1, false);
+          ctx.lineWidth = (isServerOrAck ? 5.2 : 4.2) * wScale;
+          ctx.strokeStyle = `rgba(15,23,42,${0.55 * vis})`;
+          ctx.stroke();
+
+          ctx.lineWidth = (isServerOrAck ? 2.8 : 2.2) * wScale;
+          ctx.strokeStyle = isServerOrAck
+            ? `rgba(255,140,0,${vis})`
+            : `rgba(56,189,248,${vis})`;
+          ctx.stroke();
+        }
+      } else {
+        const eff = clamp(o.alpha * o.alphaSectors[i], 0, 1);
+        if (eff <= 0.10) continue;
+
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, radiusScreen, a0, a1, false);
+        ctx.lineWidth = isServerOrAck ? 6.5 : 5.2;
+        ctx.strokeStyle = `rgba(15,23,42,${0.65 * eff})`;
+        ctx.stroke();
+
+        ctx.lineWidth = isServerOrAck ? 3.5 : 2.8;
+        ctx.strokeStyle = isServerOrAck
+          ? `rgba(255,95,0,${eff})`
+          : `rgba(14,165,233,${eff})`;
+        ctx.stroke();
+      }
     }
   }
   ctx.restore();
@@ -3301,7 +3369,6 @@ function resetBoard() {
   obstacles = [];
   waves = [];
   pendingRelays = [];
-  server.ackPulses = [];
   suggestedRelays = [];
   spatialIndex.clear();
   path2DCache.clear();
@@ -3751,7 +3818,6 @@ function loadState(obj, opts) {
 
   waves = [];
   pendingRelays = [];
-  server.ackPulses = [];
   invalidateRf(true);
   recomputeNetwork();
   setSelected(null);
@@ -4007,7 +4073,6 @@ function handleWorkerMessage(e) {
       path2DCache.clear();
       waves = [];
       pendingRelays = [];
-      server.ackPulses = [];
       setSelected(null);
       invalidateRf(true);
     }
@@ -4059,7 +4124,6 @@ function importGeoJSONSync(text, originLat, originLon, mpp) {
     path2DCache.clear();
     waves = [];
     pendingRelays = [];
-    server.ackPulses = [];
     setSelected(null);
   }
 

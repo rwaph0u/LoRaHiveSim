@@ -1,4 +1,4 @@
-# LoRaHiveSim — v1.7.8
+# LoRaHiveSim — v1.7.9
 
 > **Realistic 868 MHz LoRa terrain, relief & relay placement planner** featuring **3D DEM relief with ITU-R P.526 Deygout diffraction**, **open-source basemaps (OpenTopoMap, OpenStreetMap, IGN France Plan V2 & Satellite)**, **AWS Terrarium & `.ASC` DEM loaders**, **one-click Overpass OSM obstacles with 2.5D heights**, **Fresnel & terrain elevation profile charts**, **automatic relay spot suggestions**, **Two-Ray Ground RF propagation**, **coverage heatmap**, and **bilingual mobile-first UI (EN/FR)**.  
 > License: **MIT**
@@ -9,7 +9,7 @@
 
 LoRaHiveSim simulates **868 MHz LoRa propagation** between **mesh hives (relaying by default, toggleable per hive for battery-only leaves)**, **optional dedicated hilltop relays (solar/mains masts)**, and a **central server / gateway** over real terrain. It helps you decide **where to place hives and relays on hills or high ground, what mast heights/gains are required, and how LoRa settings (SF/BW/margin) perform across real relief and buildings/forests**.
 
-- **Version**: 1.7.8 (SemVer)
+- **Version**: 1.7.9 (SemVer)
 - **Languages**: English / French (auto-detected, switchable)
 - **License**: MIT
 
@@ -115,6 +115,7 @@ node --test tests/physics.test.js
 
 ## 📜 Changelog
 
+- **1.7.9** — Signal-strength-driven wavefronts (`marginSectors`/`lossSectors` computed with real terrain diffraction + path loss + incremental obstacles: dims/thins under attenuation and cleanly cuts off below 0 dB LoRa sensitivity while preserving high contrast) and removed duplicate inner orange server ACK halo so only the true expanding orange ACK wave emits.
 - **1.7.8** — Fixed 20 km Overpass OSM obstacle loading (128 MB Overpass RAM cap, adaptive timeout + readable timeout error, regional Dresel mirror prioritized, buildings capped to ±5 km with automatic forest-only fallback at >5 km, gzip upstream/downstream proxy compression, adaptive polygon simplification) and added a high-contrast 3-layer server ping/ACK pulse & locator ring.
 - **1.7.7** — Quick tools (+Hive, +Relay, +Obs, focus, measure) now also shown in the top bar on desktop.
 - **1.7.6** — Radius change now shows a "click Load Relief to apply" hint; stale measurement cleared when relief reloaded.
